@@ -18,8 +18,6 @@ ScanExpress is a command-line application that provides a convenient way to cont
 
 ## Demo
 
-![Demo](./docs/scanexpress.mp4)
-
 ## Requirements
 
 - `scanimage` (SANE backend) for scanner access
