@@ -59,6 +59,9 @@ type Model struct {
 	// PDF state
 	GeneratedPDF string
 
+	// NoAI skips the LLM naming step entirely, whatever the configuration says
+	NoAI bool
+
 	// File naming state
 	NameInput  textinput.Model
 	Suggestion namer.Suggestion

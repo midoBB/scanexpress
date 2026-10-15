@@ -55,6 +55,7 @@ Run the application:
 ### Command-line Options
 
 - `-s, --select`: Force scanner selection even if one is already configured
+- `-n, --no-ai`: Skip AI file naming and keep the `scan_<timestamp>.pdf` name, even when an API key is set
 
 ### Configuration
 

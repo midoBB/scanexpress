@@ -49,6 +49,8 @@ func Run() {
 	// Add flags
 	var forceSelection bool
 	rootCmd.Flags().BoolVarP(&forceSelection, "select", "s", false, "Force scanner selection even if one is already configured")
+	var noAI bool
+	rootCmd.Flags().BoolVarP(&noAI, "no-ai", "n", false, "Skip AI file naming and keep the scan_<timestamp>.pdf name")
 
 	// Run command
 	rootCmd.RunE = func(cmd *cobra.Command, args []string) error {
@@ -60,6 +62,7 @@ func Run() {
 
 		// Create and initialize the UI model
 		model := ui.NewModel(cm)
+		model.NoAI = noAI
 
 		// If we have a saved config and not forcing selection, set initial state to page count
 		if !forceSelection && cm.HasValidSavedConfig() {

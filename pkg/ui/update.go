@@ -68,9 +68,14 @@ func (m Model) generatePDF(pdfName string, meta scanner.PDFMetadata) (tea.Model,
 	)
 }
 
-// afterLastPage starts naming when an API key is configured and the scan has
-// a first page to show the model; otherwise it builds the PDF straight away
+// afterLastPage starts naming when an API key is configured, the scan has a
+// first page to show the model and AI is not switched off; otherwise it builds
+// the PDF straight away
 func (m Model) afterLastPage() (tea.Model, tea.Cmd) {
+	if m.NoAI {
+		return m.generatePDF("", scanner.PDFMetadata{})
+	}
+
 	key := m.ConfigManager.ResolveAPIKey()
 	if key == "" || len(m.ScannedFiles) == 0 {
 		return m.generatePDF("", scanner.PDFMetadata{})
