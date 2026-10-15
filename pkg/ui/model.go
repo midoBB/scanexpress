@@ -125,6 +125,9 @@ type ScannersListedMsg struct {
 // PageScannedMsg is sent when a page has been scanned
 type PageScannedMsg struct {
 	Result scanner.PageScanResult
+	// ResolvedDevice is set when the saved device was gone and the scanner
+	// was re-detected under a new name (e.g. after a USB port change)
+	ResolvedDevice string
 }
 
 // ScanCompleteMsg is sent when scanning is complete

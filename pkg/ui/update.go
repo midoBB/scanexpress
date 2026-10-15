@@ -29,11 +29,27 @@ func ListScannersCmd() tea.Cmd {
 }
 
 // ScanPageCmd returns a command that scans a single page
-func ScanPageCmd(device string, outputFile string, isDuplex bool, pageNum int) tea.Cmd {
+func ScanPageCmd(device, title string, outputFile string, isDuplex bool, pageNum int) tea.Cmd {
 	return func() tea.Msg {
 		result := scanner.ScanPage(device, outputFile, isDuplex, pageNum)
+		resolvedDevice := ""
+
+		// The device name embeds the USB bus/dev numbers, so it goes stale when
+		// the scanner is moved to another port. Only when the saved device
+		// fails to open do we re-detect it by title and retry.
+		if !result.Success && result.Error != nil && strings.Contains(result.Error.Error(), "open of device") {
+			resolved, err := scanner.ResolveDevice(device, title)
+			if err != nil {
+				result.Error = fmt.Errorf("%v (%v)", result.Error, err)
+			} else if resolved.Device != device {
+				resolvedDevice = resolved.Device
+				result = scanner.ScanPage(resolved.Device, outputFile, isDuplex, pageNum)
+			}
+		}
+
 		return PageScannedMsg{
-			Result: result,
+			Result:         result,
+			ResolvedDevice: resolvedDevice,
 		}
 	}
 }
@@ -317,7 +333,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// Start scan
 				return m, tea.Batch(
 					m.Spinner.Tick,
-					ScanPageCmd(m.SelectedDevice, outputFile, m.IsDuplex, m.CurrentPage),
+					ScanPageCmd(m.SelectedDevice, m.SelectedTitle, outputFile, m.IsDuplex, m.CurrentPage),
 				)
 
 			case tea.KeyCtrlC, tea.KeyEsc:
@@ -333,6 +349,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 
 		case PageScannedMsg:
+			if msg.ResolvedDevice != "" {
+				m.SelectedDevice = msg.ResolvedDevice
+				cfg := m.ConfigManager.GetConfig()
+				cfg.ScannerDevice = msg.ResolvedDevice
+				if err := m.ConfigManager.SaveConfig(cfg); err != nil {
+					fmt.Printf("Warning: could not update saved config: %v\n", err)
+				}
+			}
 			if msg.Result.Success {
 				// Add to scanned files
 				m.ScannedFiles = append(m.ScannedFiles, msg.Result.FilePaths...)
