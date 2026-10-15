@@ -2,6 +2,9 @@ package ui
 
 import (
 	"fmt"
+
+	"scanexpress/pkg/applog"
+	"scanexpress/pkg/namer"
 )
 
 // View renders the current UI state
@@ -66,8 +69,11 @@ func (m Model) View() string {
 
 	case StateConfirmingName:
 		dateNote := "date read from the document"
-		if !m.Suggestion.DateFromDocument {
-			dateNote = "date uncertain: scan date used, please check it"
+		switch m.Suggestion.Date {
+		case namer.DateUncertain:
+			dateNote = "date uncertain: please check it against the document"
+		case namer.DateMissing:
+			dateNote = "no date found: replace " + namer.MissingDate + " with the document's date"
 		}
 		summary := ""
 		if m.Suggestion.Summary != "" {
@@ -97,10 +103,16 @@ func (m Model) View() string {
 			pdfMessage = fmt.Sprintf("\n\nA PDF document was created at: %s", m.GeneratedPDF)
 		}
 
+		namingMessage := ""
+		if m.NamingError != "" {
+			namingMessage = fmt.Sprintf("\n\nAI naming did not work: %s\nDetails: %s", m.NamingError, applog.Path())
+		}
+
 		return fmt.Sprintf(
-			"Scan completed successfully!\nScanned %d pages.%s\n\nPress Enter to exit.",
+			"Scan completed successfully!\nScanned %d pages.%s%s\n\nPress Enter to exit.",
 			m.PageCount,
 			pdfMessage,
+			namingMessage,
 		)
 	}
 

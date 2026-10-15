@@ -2,7 +2,7 @@ package namer
 
 import (
 	"context"
-	"time"
+	"log/slog"
 )
 
 // Options configures a naming request
@@ -10,8 +10,6 @@ type Options struct {
 	APIKey       string
 	Model        string
 	GlossaryPath string
-	// Now supplies the fallback date; defaults to time.Now
-	Now func() time.Time
 	// Client overrides the API client (tests)
 	Client *Client
 }
@@ -24,15 +22,21 @@ func Suggest(ctx context.Context, opt Options, firstImage string) (Suggestion, e
 		return Suggestion{}, nil
 	}
 
+	log := slog.Default()
+
 	jpegData, err := PrepareImage(firstImage)
 	if err != nil {
+		log.Error("preparing image failed", "image", firstImage, "err", err)
 		return Suggestion{}, err
 	}
 
 	glossary, err := LoadGlossary(opt.GlossaryPath)
 	if err != nil {
 		// A missing or unreadable glossary should not block naming
+		log.Warn("glossary unreadable, continuing without it", "path", opt.GlossaryPath, "err", err)
 		glossary = ""
+	} else {
+		log.Debug("glossary loaded", "path", opt.GlossaryPath, "bytes", len(glossary))
 	}
 
 	client := opt.Client
@@ -44,9 +48,7 @@ func Suggest(ctx context.Context, opt Options, firstImage string) (Suggestion, e
 		return Suggestion{}, err
 	}
 
-	now := time.Now
-	if opt.Now != nil {
-		now = opt.Now
-	}
-	return BuildSuggestion(meta, now().Format("2006-01-02")), nil
+	suggestion := BuildSuggestion(meta)
+	log.Info("suggestion built", "name", suggestion.Name, "date_status", suggestion.Date)
+	return suggestion, nil
 }

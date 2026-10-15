@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,16 +33,14 @@ func TestSlugify(t *testing.T) {
 }
 
 func TestBuildSuggestion(t *testing.T) {
-	const fallback = "2026-01-01"
-
 	full := Meta{Date: "2025-01-10", DateCertain: true, Type: "Quittance", Subject: "Controle annuel",
 		Issuer: "ACME", Person: "Jane Doe", Summary: "Controle annuel du 15/01/2025"}
-	got := BuildSuggestion(full, fallback)
+	got := BuildSuggestion(full)
 	if want := "2025-01-10_quittance_controle-annuel_acme_jane-doe.pdf"; got.Name != want {
 		t.Errorf("name = %q, want %q", got.Name, want)
 	}
-	if !got.DateFromDocument {
-		t.Error("certain date should be reported as read from the document")
+	if got.Date != DateRead {
+		t.Errorf("date status = %v, want DateRead", got.Date)
 	}
 	if got.Summary != full.Summary {
 		t.Errorf("summary = %q", got.Summary)
@@ -53,41 +52,53 @@ func TestBuildSuggestion(t *testing.T) {
 
 	noPerson := full
 	noPerson.Person = ""
-	if got := BuildSuggestion(noPerson, fallback); got.Name != "2025-01-10_quittance_controle-annuel_acme.pdf" {
+	if got := BuildSuggestion(noPerson); got.Name != "2025-01-10_quittance_controle-annuel_acme.pdf" {
 		t.Errorf("person should be omitted, got %q", got.Name)
 	}
 }
 
-func TestBuildSuggestionDateFallback(t *testing.T) {
-	const fallback = "2026-01-01"
+// The name always carries the document's own date; the scan date never
+// stands in for it.
+func TestBuildSuggestionUsesTheDocumentDate(t *testing.T) {
 	base := Meta{Type: "facture", Subject: "carburant", Issuer: "initech"}
 
-	cases := map[string]Meta{
-		"uncertain":  {Date: "2026-06-15", DateCertain: false},
-		"malformed":  {Date: "15/6/2026", DateCertain: true},
-		"empty":      {Date: "", DateCertain: true},
-		"impossible": {Date: "2026-13-45", DateCertain: true},
+	cases := []struct {
+		label      string
+		date       string
+		certain    bool
+		wantName   string
+		wantStatus DateStatus
+	}{
+		{"certain ISO", "2026-01-18", true, "2026-01-18_facture_carburant_initech.pdf", DateRead},
+		{"uncertain keeps the model's reading", "2026-01-18", false, "2026-01-18_facture_carburant_initech.pdf", DateUncertain},
+		{"DD/MM/YYYY", "18/01/2026", true, "2026-01-18_facture_carburant_initech.pdf", DateRead},
+		{"D/M/YYYY", "9/3/2026", true, "2026-03-09_facture_carburant_initech.pdf", DateRead},
+		{"DD-MM-YYYY", "18-01-2026", true, "2026-01-18_facture_carburant_initech.pdf", DateRead},
+		{"two-digit year", "18/01/26", true, "2026-01-18_facture_carburant_initech.pdf", DateRead},
+		{"missing", "", true, "0000-00-00_facture_carburant_initech.pdf", DateMissing},
+		{"impossible", "2026-13-45", true, "0000-00-00_facture_carburant_initech.pdf", DateMissing},
+		{"garbage", "hier", false, "0000-00-00_facture_carburant_initech.pdf", DateMissing},
 	}
-	for name, d := range cases {
+	for _, c := range cases {
 		m := base
-		m.Date, m.DateCertain = d.Date, d.DateCertain
-		got := BuildSuggestion(m, fallback)
-		if got.Name != "2026-01-01_facture_carburant_initech.pdf" {
-			t.Errorf("%s: name = %q", name, got.Name)
+		m.Date, m.DateCertain = c.date, c.certain
+		got := BuildSuggestion(m)
+		if got.Name != c.wantName {
+			t.Errorf("%s: name = %q, want %q", c.label, got.Name, c.wantName)
 		}
-		if got.DateFromDocument {
-			t.Errorf("%s: fallback date must not be reported as read from the document", name)
+		if got.Date != c.wantStatus {
+			t.Errorf("%s: status = %v, want %v", c.label, got.Date, c.wantStatus)
 		}
 	}
 }
 
 func TestBuildSuggestionTypeAndEmpty(t *testing.T) {
-	got := BuildSuggestion(Meta{Date: "2025-01-10", DateCertain: true, Issuer: "globex"}, "2026-01-01")
+	got := BuildSuggestion(Meta{Date: "2025-01-10", DateCertain: true, Issuer: "globex"})
 	if want := "2025-01-10_autre_globex.pdf"; got.Name != want {
 		t.Errorf("missing type should become autre: got %q, want %q", got.Name, want)
 	}
 
-	got = BuildSuggestion(Meta{Date: "2025-01-10", DateCertain: true, Type: "facture"}, "2026-01-01")
+	got = BuildSuggestion(Meta{Date: "2025-01-10", DateCertain: true, Type: "facture"})
 	if got.Name != "" {
 		t.Errorf("only a type is not enough to name a document, got %q", got.Name)
 	}
@@ -96,7 +107,7 @@ func TestBuildSuggestionTypeAndEmpty(t *testing.T) {
 func TestBuildSuggestionLengthCap(t *testing.T) {
 	m := Meta{Date: "2025-01-10", DateCertain: true, Type: "facture",
 		Subject: strings.Repeat("articles-divers-", 10), Issuer: strings.Repeat("a", 60), Person: "jane-doe"}
-	got := BuildSuggestion(m, "2026-01-01")
+	got := BuildSuggestion(m)
 	stem := strings.TrimSuffix(got.Name, ".pdf")
 	if len(stem) > maxNameLength {
 		t.Errorf("stem too long: %d", len(stem))
@@ -125,6 +136,9 @@ func TestBuildPromptGlossary(t *testing.T) {
 	p := BuildPrompt("Acme: employeur")
 	if !strings.Contains(p, "Acme: employeur") {
 		t.Error("glossary missing from prompt")
+	}
+	if !strings.Contains(p, "meilleure lecture") {
+		t.Error("prompt must ask for a best-effort date even when it is doubtful")
 	}
 	for _, field := range []string{"date", "date_certain", "type", "subject", "issuer", "person", "summary"} {
 		if !strings.Contains(p, field) {
@@ -254,16 +268,15 @@ func TestSuggestEndToEnd(t *testing.T) {
 	got, err := Suggest(context.Background(), Options{
 		Client:       &Client{APIKey: "k", BaseURL: srv.URL},
 		GlossaryPath: filepath.Join(t.TempDir(), "glossary.md"),
-		Now:          func() time.Time { return time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC) },
 	}, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "2026-09-13_bon-livraison_fournitures-bureau_globex.pdf"; got.Name != want {
-		t.Errorf("name = %q, want %q", got.Name, want)
+	if want := "0000-00-00_bon-livraison_fournitures-bureau_globex.pdf"; got.Name != want {
+		t.Errorf("name = %q, want %q (no scan date in the name)", got.Name, want)
 	}
-	if got.DateFromDocument {
-		t.Error("unknown date must be reported as fallback")
+	if got.Date != DateMissing {
+		t.Errorf("date status = %v, want DateMissing", got.Date)
 	}
 }
 
@@ -306,7 +319,74 @@ func TestClientAcceptsModelResourceName(t *testing.T) {
 }
 
 func TestDefaultModel(t *testing.T) {
-	if DefaultModel != "gemini-3.5-flash" {
+	if DefaultModel != "gemini-flash-lite-latest" {
 		t.Errorf("DefaultModel = %q", DefaultModel)
+	}
+}
+
+// captureLogs routes the default logger into a buffer for the test
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &buf
+}
+
+func TestFailureIsLoggedWithStatusAndBody(t *testing.T) {
+	logs := captureLogs(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"error":{"message":"Quota exceeded for model"}}`))
+	}))
+	defer srv.Close()
+
+	_, err := (&Client{APIKey: "super-secret-key", BaseURL: srv.URL}).Suggest(context.Background(), []byte("x"), "")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), "429") || !strings.Contains(err.Error(), "Quota exceeded") {
+		t.Errorf("error should carry status and API message: %v", err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "429") || !strings.Contains(out, "Quota exceeded") {
+		t.Errorf("log should record status and body: %s", out)
+	}
+	if strings.Contains(out, "super-secret-key") {
+		t.Error("API key leaked into the log")
+	}
+}
+
+func TestSuccessIsLoggedWithoutSecrets(t *testing.T) {
+	logs := captureLogs(t)
+	srv := geminiServer(t, 200, `{"date":"2026-01-18","date_certain":false,"type":"facture","subject":"carburant","issuer":"initech","person":"","summary":"Facture"}`)
+	defer srv.Close()
+
+	_, err := (&Client{APIKey: "k", Model: "gemini-3.5-flash", BaseURL: srv.URL}).Suggest(context.Background(), []byte("x"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := logs.String()
+	for _, want := range []string{"gemini-3.5-flash", "date_certain=false", "2026-01-18", "elapsed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestEmptyCandidatesLogsWhy(t *testing.T) {
+	logs := captureLogs(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"promptFeedback":{"blockReason":"SAFETY"}}`))
+	}))
+	defer srv.Close()
+
+	_, err := (&Client{APIKey: "k", BaseURL: srv.URL}).Suggest(context.Background(), []byte("x"), "")
+	if err == nil || !strings.Contains(err.Error(), "SAFETY") {
+		t.Errorf("error should explain the block: %v", err)
+	}
+	if !strings.Contains(logs.String(), "SAFETY") {
+		t.Errorf("log should record the block reason: %s", logs.String())
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -14,7 +15,7 @@ import (
 
 const (
 	// DefaultModel is the Gemini model used when none is configured
-	DefaultModel = "gemini-3.5-flash"
+	DefaultModel = "gemini-flash-lite-latest"
 
 	defaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 	requestTimeout = 20 * time.Second
@@ -52,7 +53,31 @@ type generateResponse struct {
 				Text string `json:"text"`
 			} `json:"parts"`
 		} `json:"content"`
+		FinishReason string `json:"finishReason"`
 	} `json:"candidates"`
+	PromptFeedback struct {
+		BlockReason string `json:"blockReason"`
+	} `json:"promptFeedback"`
+}
+
+// StatusError is a non-200 answer from the API
+type StatusError struct {
+	Code   int
+	Status string
+	Body   string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("gemini returned %s: %s", e.Status, e.Body)
+}
+
+// snippet shortens a response body for logs and error messages
+func snippet(b []byte) string {
+	const max = 500
+	if len(b) > max {
+		return string(b[:max]) + "..."
+	}
+	return string(b)
 }
 
 // responseSchema forces the model to answer with the Meta fields
@@ -114,31 +139,52 @@ func (c *Client) Suggest(ctx context.Context, jpegData []byte, glossary string) 
 	// Header rather than ?key= so the key never lands in logs or error strings
 	req.Header.Set("x-goog-api-key", c.APIKey)
 
+	log := slog.Default()
+	log.Debug("gemini request", "model", model, "image_bytes", len(jpegData), "prompt_bytes", len(BuildPrompt(glossary)))
+
+	start := time.Now()
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		log.Error("gemini request failed", "model", model, "elapsed", time.Since(start), "err", err)
 		return Meta{}, err
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
+		log.Error("gemini response unreadable", "model", model, "elapsed", time.Since(start), "err", err)
 		return Meta{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Meta{}, fmt.Errorf("gemini returned %s", resp.Status)
+		log.Error("gemini error response", "model", model, "status", resp.Status, "elapsed", time.Since(start), "body", snippet(body))
+		return Meta{}, &StatusError{Code: resp.StatusCode, Status: resp.Status, Body: snippet(body)}
 	}
 
 	var out generateResponse
 	if err := json.Unmarshal(body, &out); err != nil {
+		log.Error("gemini response not JSON", "model", model, "body", snippet(body), "err", err)
 		return Meta{}, fmt.Errorf("decoding gemini response: %w", err)
 	}
 	if len(out.Candidates) == 0 || len(out.Candidates[0].Content.Parts) == 0 {
-		return Meta{}, fmt.Errorf("gemini returned no candidates")
+		reason := out.PromptFeedback.BlockReason
+		if len(out.Candidates) > 0 {
+			reason = out.Candidates[0].FinishReason
+		}
+		log.Error("gemini returned no content", "model", model, "reason", reason, "body", snippet(body))
+		return Meta{}, fmt.Errorf("gemini returned no content (reason: %s)", reason)
 	}
 
+	text := out.Candidates[0].Content.Parts[0].Text
 	var meta Meta
-	if err := json.Unmarshal([]byte(out.Candidates[0].Content.Parts[0].Text), &meta); err != nil {
+	if err := json.Unmarshal([]byte(text), &meta); err != nil {
+		log.Error("gemini answer is not the expected JSON", "model", model,
+			"finish_reason", out.Candidates[0].FinishReason, "text", snippet([]byte(text)), "err", err)
 		return Meta{}, fmt.Errorf("decoding document metadata: %w", err)
 	}
+
+	log.Info("gemini answered", "model", model, "elapsed", time.Since(start),
+		"finish_reason", out.Candidates[0].FinishReason,
+		"date", meta.Date, "date_certain", meta.DateCertain, "type", meta.Type,
+		"subject", meta.Subject, "issuer", meta.Issuer, "person", meta.Person)
 	return meta, nil
 }

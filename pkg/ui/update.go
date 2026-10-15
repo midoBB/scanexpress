@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"scanexpress/pkg/config"
@@ -89,13 +90,18 @@ func (m Model) generatePDF(pdfName string, meta scanner.PDFMetadata) (tea.Model,
 // the PDF straight away
 func (m Model) afterLastPage() (tea.Model, tea.Cmd) {
 	if m.NoAI {
+		slog.Info("naming skipped", "reason", "--no-ai")
 		return m.generatePDF("", scanner.PDFMetadata{})
 	}
 
-	key := m.ConfigManager.ResolveAPIKey()
+	key, source := m.ConfigManager.ResolveAPIKeySource()
 	if key == "" || len(m.ScannedFiles) == 0 {
+		slog.Info("naming skipped", "reason", "no API key or no scanned file",
+			"key_source", source, "scanned_files", len(m.ScannedFiles))
 		return m.generatePDF("", scanner.PDFMetadata{})
 	}
+	slog.Info("naming started", "key_source", source,
+		"model", m.ConfigManager.GetConfig().LLMModel, "image", m.ScannedFiles[0])
 
 	m.State = StateSuggestingName
 	return m, tea.Batch(
@@ -414,8 +420,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 
 		case NameSuggestedMsg:
-			// Any failure keeps the timestamp name
-			if msg.Err != nil || msg.Suggestion.Name == "" {
+			// Any failure keeps the timestamp name, and the reason is kept
+			// for the completion screen
+			if msg.Err != nil {
+				slog.Error("naming failed, keeping the scan name", "err", msg.Err)
+				m.NamingError = msg.Err.Error()
+				return m.generatePDF("", scanner.PDFMetadata{})
+			}
+			if msg.Suggestion.Name == "" {
+				slog.Warn("model gave nothing usable to name the document")
+				m.NamingError = "the model returned no subject, issuer or person to build a name from"
 				return m.generatePDF("", scanner.PDFMetadata{})
 			}
 			m.Suggestion = msg.Suggestion

@@ -62,6 +62,10 @@ type Model struct {
 	// NoAI skips the LLM naming step entirely, whatever the configuration says
 	NoAI bool
 
+	// NamingError says why AI naming did not produce a name, for the
+	// completion screen. Empty when naming worked or was not attempted.
+	NamingError string
+
 	// File naming state
 	NameInput  textinput.Model
 	Suggestion namer.Suggestion

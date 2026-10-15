@@ -30,12 +30,29 @@ type Meta struct {
 // Suggestion is a proposed filename plus the metadata to embed in the PDF
 type Suggestion struct {
 	Name string // filename with .pdf extension; empty when nothing usable was found
-	// DateFromDocument is false when the scan date had to stand in for the
-	// document's own date, so the user can double-check it
-	DateFromDocument bool
-	Summary          string
-	Keywords         []string
+	// Date says how far the date in Name can be trusted
+	Date     DateStatus
+	Summary  string
+	Keywords []string
 }
+
+// DateStatus tells how reliable the date in a suggested name is. The scan date
+// is never used: the name always carries the document's own date or a visible
+// placeholder.
+type DateStatus int
+
+const (
+	// DateRead: clearly legible on the document
+	DateRead DateStatus = iota
+	// DateUncertain: the model's best reading of a doubtful date
+	DateUncertain
+	// DateMissing: no usable date, the name carries MissingDate
+	DateMissing
+)
+
+// MissingDate is the placeholder used when the document has no readable date.
+// It sorts first and is easy to spot and fix.
+const MissingDate = "0000-00-00"
 
 // Slugify turns free text into a lowercase ASCII, hyphen-separated slug
 func Slugify(s string) string {
@@ -65,12 +82,16 @@ func Slugify(s string) string {
 }
 
 // BuildSuggestion assembles YYYY-MM-DD_<type>_<subject>_<issuer>[_<person>].pdf
-// fallbackDate (YYYY-MM-DD) stands in when the date is missing, invalid or
-// flagged uncertain. Name is empty when there is no subject, issuer or person.
-func BuildSuggestion(m Meta, fallbackDate string) Suggestion {
-	date, fromDoc := fallbackDate, false
-	if m.DateCertain && validDate(m.Date) {
-		date, fromDoc = m.Date, true
+// The date is the document's own, in whatever common format the model wrote
+// it; when it cannot be parsed the name carries MissingDate. Name is empty
+// when there is no subject, issuer or person.
+func BuildSuggestion(m Meta) Suggestion {
+	date, status := MissingDate, DateMissing
+	if iso, ok := parseDate(m.Date); ok {
+		date, status = iso, DateRead
+		if !m.DateCertain {
+			status = DateUncertain
+		}
 	}
 
 	typ := Slugify(m.Type)
@@ -104,16 +125,26 @@ func BuildSuggestion(m Meta, fallbackDate string) Suggestion {
 	}
 
 	return Suggestion{
-		Name:             stem + ".pdf",
-		DateFromDocument: fromDoc,
-		Summary:          strings.TrimSpace(m.Summary),
-		Keywords:         append([]string{typ}, parts...),
+		Name:     stem + ".pdf",
+		Date:     status,
+		Summary:  strings.TrimSpace(m.Summary),
+		Keywords: append([]string{typ}, parts...),
 	}
 }
 
-func validDate(s string) bool {
-	_, err := time.Parse("2006-01-02", s)
-	return err == nil
+// dateLayouts are the formats a model may plausibly return; day comes before
+// month, as on Tunisian documents. Non-padded layouts also accept padded input.
+var dateLayouts = []string{"2006-01-02", "2/1/2006", "2-1-2006", "2.1.2006", "2/1/06", "2-1-06", "2.1.06"}
+
+// parseDate returns the date as YYYY-MM-DD, or false when it is not a real date
+func parseDate(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	for _, layout := range dateLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.Format("2006-01-02"), true
+		}
+	}
+	return "", false
 }
 
 // UniquePath returns dir/name, or dir/<stem>-2.ext, -3, ... when it already exists

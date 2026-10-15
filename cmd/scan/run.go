@@ -2,12 +2,14 @@ package scan
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 
+	"scanexpress/pkg/applog"
 	"scanexpress/pkg/config"
 	"scanexpress/pkg/ui"
 )
@@ -53,6 +55,15 @@ func Run() {
 
 	// Run command
 	rootCmd.RunE = func(cmd *cobra.Command, args []string) error {
+		// Diagnostics go to a file: the TUI owns the terminal
+		logger, closeLog := applog.Open(applog.Path())
+		defer closeLog()
+		slog.SetDefault(logger)
+		key, keySource := cm.ResolveAPIKeySource()
+		slog.Info("scanexpress started", "log", applog.Path(), "no_ai", noAI,
+			"key_set", key != "", "key_source", keySource, "model", cm.GetConfig().LLMModel,
+			"glossary", config.GlossaryPath())
+
 		// Check for required dependencies first
 		if err := checkDependencies(); err != nil {
 			fmt.Println(err)

@@ -98,10 +98,20 @@ func (cm *ConfigManager) GetConfig() Config {
 // variable first, then llm.api_key from the config file. Empty means the file
 // naming step is disabled.
 func (cm *ConfigManager) ResolveAPIKey() string {
+	key, _ := cm.ResolveAPIKeySource()
+	return key
+}
+
+// ResolveAPIKeySource is ResolveAPIKey that also says where the key came from:
+// "env", "config" or "none". Safe to log, unlike the key itself.
+func (cm *ConfigManager) ResolveAPIKeySource() (key, source string) {
 	if key := os.Getenv("GEMINI_API_KEY"); key != "" {
-		return key
+		return key, "env"
 	}
-	return cm.viper.GetString("llm.api_key")
+	if key := cm.viper.GetString("llm.api_key"); key != "" {
+		return key, "config"
+	}
+	return "", "none"
 }
 
 // SaveConfig saves the configuration

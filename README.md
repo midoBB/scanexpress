@@ -86,7 +86,7 @@ another disk, or to keep them for inspection.
 ### Automatic file naming (optional)
 
 After the last page is scanned, ScanExpress can ask Google's Gemini (the free
-`gemini-3.5-flash` model) to propose a file name from the first page, such
+`gemini-flash-lite-latest` model) to propose a file name from the first page, such
 as `2025-01-10_quittance_controle-annuel_acme.pdf`. You can edit the proposal
 before the PDF is built; Esc keeps the `scan_<timestamp>.pdf` name. The PDF also
 gets a title, keywords and a one-line summary as metadata.
@@ -97,14 +97,18 @@ gets a title, keywords and a one-line summary as metadata.
 ```yaml
 llm:
   api_key: your-key
-  model: gemini-3.5-flash # optional
+  model: gemini-flash-lite-latest # optional
 ```
 
 Without a key the step is skipped and nothing changes. Only the first page,
 downscaled, is sent. Note that on Google's free tier prompts may be used to
-improve their products. If the request fails, the scan name is kept. When the
-date on the document is unreadable, the scan date is used and the confirmation
-screen says so.
+improve their products. If the request fails, the scan name is kept and the
+completion screen says why; details are in
+`~/.local/state/scanexpress/scanexpress.log`.
+
+The date in the name is always the document's own, never the scan date. When it
+is doubtful the confirmation screen asks you to check it, and when none is
+readable the name starts with `0000-00-00` for you to fill in.
 
 Names are built as `YYYY-MM-DD_<type>_<subject>_<issuer>[_<person>].pdf`, in
 lowercase French without accents. To give the model context, edit

@@ -22,6 +22,26 @@ func TestResolveAPIKeyPrefersEnvironment(t *testing.T) {
 	}
 }
 
+func TestAPIKeySource(t *testing.T) {
+	v := viper.New()
+	cm := &ConfigManager{viper: v}
+
+	t.Setenv("GEMINI_API_KEY", "")
+	if _, src := cm.ResolveAPIKeySource(); src != "none" {
+		t.Errorf("source = %q, want none", src)
+	}
+
+	v.Set("llm.api_key", "k")
+	if _, src := cm.ResolveAPIKeySource(); src != "config" {
+		t.Errorf("source = %q, want config", src)
+	}
+
+	t.Setenv("GEMINI_API_KEY", "e")
+	if _, src := cm.ResolveAPIKeySource(); src != "env" {
+		t.Errorf("source = %q, want env", src)
+	}
+}
+
 func TestNoKeyMeansNamingDisabled(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	cm := &ConfigManager{viper: viper.New()}
@@ -34,6 +54,10 @@ func TestLLMModelDefault(t *testing.T) {
 	cm := &ConfigManager{viper: viper.New()}
 	if got := cm.GetConfig().LLMModel; got != DefaultLLMModel {
 		t.Errorf("got %q, want %q", got, DefaultLLMModel)
+	}
+
+	if DefaultLLMModel != "gemini-flash-lite-latest" {
+		t.Errorf("default = %q", DefaultLLMModel)
 	}
 
 	cm.viper.Set("llm.model", "gemini-2.5-flash-lite")

@@ -13,8 +13,8 @@ func BuildPrompt(glossary string) string {
 	var b strings.Builder
 	b.WriteString("Tu analyses la première page d'un document scanné afin de le nommer.\n")
 	b.WriteString("Réponds uniquement avec le JSON demandé. Tout est en français, en minuscules, sans phrases.\n")
-	b.WriteString("- date: la date d'émission du document au format YYYY-MM-DD (chaîne vide si introuvable)\n")
-	b.WriteString("- date_certain: true seulement si la date est clairement lisible ; false si elle est manuscrite et douteuse, devinée ou absente\n")
+	b.WriteString("- date: la date d'émission du document au format YYYY-MM-DD, toujours la date écrite sur le document (jour avant mois). Même si elle est douteuse, donne ta meilleure lecture ; chaîne vide seulement si aucune date n'est visible\n")
+	b.WriteString("- date_certain: true seulement si la date est clairement lisible ; false si elle est manuscrite et douteuse\n")
 	b.WriteString("- type: exactement un mot de la liste des types du glossaire (autre si aucun ne convient)\n")
 	b.WriteString("- subject: ce que le document est ou concerne, 1 à 3 mots, sans montant ni numéro\n")
 	b.WriteString("- issuer: l'émetteur, avec l'alias du glossaire s'il existe, sinon le mot principal de son nom\n")
