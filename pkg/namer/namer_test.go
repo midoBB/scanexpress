@@ -152,8 +152,8 @@ func TestLoadGlossaryCreatesTemplate(t *testing.T) {
 }
 
 func TestPrepareImageDownscales(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 2000, 1000))
-	for x := 0; x < 2000; x += 50 {
+	img := image.NewRGBA(image.Rect(0, 0, 4000, 2000))
+	for x := 0; x < 4000; x += 50 {
 		img.Set(x, 10, color.Black)
 	}
 	path := filepath.Join(t.TempDir(), "p.png")
@@ -169,8 +169,9 @@ func TestPrepareImageDownscales(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Width != 1024 || cfg.Height != 512 {
-		t.Errorf("got %dx%d, want 1024x512", cfg.Width, cfg.Height)
+	// Handwritten dates need detail: the long edge is capped at 2048px
+	if cfg.Width != 2048 || cfg.Height != 1024 {
+		t.Errorf("got %dx%d, want 2048x1024", cfg.Width, cfg.Height)
 	}
 }
 
@@ -282,5 +283,30 @@ func TestNormalizeFilename(t *testing.T) {
 		if got := NormalizeFilename(in); got != want {
 			t.Errorf("NormalizeFilename(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestClientAcceptsModelResourceName(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{}"}]}}]}`))
+	}))
+	defer srv.Close()
+
+	for _, model := range []string{"gemini-3.5-flash", "models/gemini-3.5-flash"} {
+		c := &Client{APIKey: "k", Model: model, BaseURL: srv.URL}
+		if _, err := c.Suggest(context.Background(), nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		if want := "/models/gemini-3.5-flash:generateContent"; path != want {
+			t.Errorf("model %q requested %q, want %q", model, path, want)
+		}
+	}
+}
+
+func TestDefaultModel(t *testing.T) {
+	if DefaultModel != "gemini-3.5-flash" {
+		t.Errorf("DefaultModel = %q", DefaultModel)
 	}
 }

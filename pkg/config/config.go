@@ -6,6 +6,8 @@ import (
 
 	"github.com/adrg/xdg"
 	"github.com/spf13/viper"
+
+	"scanexpress/pkg/namer"
 )
 
 // DefaultImagesFolder is where the page images are kept until the PDF is
@@ -15,7 +17,7 @@ func DefaultImagesFolder() string {
 }
 
 // DefaultLLMModel is the Gemini model used for file naming when none is set
-const DefaultLLMModel = "gemini-2.5-flash-lite"
+const DefaultLLMModel = namer.DefaultModel
 
 // GlossaryPath is the Markdown glossary sent to the model for file naming
 func GlossaryPath() string {

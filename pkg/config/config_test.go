@@ -36,8 +36,8 @@ func TestLLMModelDefault(t *testing.T) {
 		t.Errorf("got %q, want %q", got, DefaultLLMModel)
 	}
 
-	cm.viper.Set("llm.model", "gemini-2.5-flash")
-	if got := cm.GetConfig().LLMModel; got != "gemini-2.5-flash" {
+	cm.viper.Set("llm.model", "gemini-2.5-flash-lite")
+	if got := cm.GetConfig().LLMModel; got != "gemini-2.5-flash-lite" {
 		t.Errorf("got %q", got)
 	}
 }

@@ -8,12 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
 const (
 	// DefaultModel is the Gemini model used when none is configured
-	DefaultModel = "gemini-2.5-flash-lite"
+	DefaultModel = "gemini-3.5-flash"
 
 	defaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 	requestTimeout = 20 * time.Second
@@ -75,6 +76,8 @@ func (c *Client) Suggest(ctx context.Context, jpegData []byte, glossary string) 
 	if model == "" {
 		model = DefaultModel
 	}
+	// The API lists models as "models/<id>"; accept either spelling
+	model = strings.TrimPrefix(model, "models/")
 	base := c.BaseURL
 	if base == "" {
 		base = defaultBaseURL

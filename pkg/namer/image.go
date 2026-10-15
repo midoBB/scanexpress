@@ -11,8 +11,9 @@ import (
 	"golang.org/x/image/draw"
 )
 
-// maxImageEdge is the longest edge of the image sent to the model
-const maxImageEdge = 1024
+// maxImageEdge is the longest edge of the image sent to the model. Handwritten
+// dates are unreadable at 1024px, so keep enough detail for them.
+const maxImageEdge = 2048
 
 // PrepareImage loads an image file, downscales it so its longest edge is at
 // most maxImageEdge pixels, and returns it JPEG-encoded
