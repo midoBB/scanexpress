@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"scanexpress/pkg/config"
+	"scanexpress/pkg/scanner"
 	"scanexpress/pkg/ui"
 )
 
@@ -63,6 +64,21 @@ func Run() {
 		// If we have a saved config and not forcing selection, set initial state to page count
 		if !forceSelection && cm.HasValidSavedConfig() {
 			config := cm.GetConfig()
+
+			// The device name changes when the scanner is plugged into a
+			// different USB port, so re-detect it if the saved one is gone.
+			resolved, err := scanner.ResolveDevice(config.ScannerDevice, config.ScannerTitle)
+			if err != nil {
+				fmt.Printf("Error: %v\n", err)
+				return err
+			}
+			if resolved.Device != config.ScannerDevice {
+				fmt.Printf("Scanner moved: %s -> %s\n", config.ScannerDevice, resolved.Device)
+				config.ScannerDevice = resolved.Device
+				if err := cm.SaveConfig(config); err != nil {
+					fmt.Printf("Warning: could not update saved config: %v\n", err)
+				}
+			}
 
 			// Pre-fill model with saved config
 			model.SelectedDevice = config.ScannerDevice

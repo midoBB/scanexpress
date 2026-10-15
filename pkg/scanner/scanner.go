@@ -205,3 +205,52 @@ func getSideLabel(index int) string {
 	}
 	return "B" // Back side
 }
+
+// ResolveDevice finds the currently attached scanner that corresponds to a
+// previously saved one. USB device names embed the bus/device numbers
+// (e.g. "brother5:bus1;dev4"), so they change when the scanner is moved to
+// another port. If the saved device name is no longer present, the scanner is
+// re-detected by its title (model), narrowed by the driver prefix when several
+// identical models are attached.
+func ResolveDevice(savedDevice, savedTitle string) (Scanner, error) {
+	result := ListScanners()
+	if result.Error != nil {
+		return Scanner{}, result.Error
+	}
+	if len(result.Scanners) == 0 {
+		return Scanner{}, fmt.Errorf("no scanners found; connect %q and try again", savedTitle)
+	}
+
+	for _, s := range result.Scanners {
+		if s.Device == savedDevice {
+			return s, nil
+		}
+	}
+
+	var candidates []Scanner
+	for _, s := range result.Scanners {
+		if s.Title == savedTitle {
+			candidates = append(candidates, s)
+		}
+	}
+
+	if len(candidates) > 1 {
+		prefix, _, _ := strings.Cut(savedDevice, ":")
+		var narrowed []Scanner
+		for _, s := range candidates {
+			if p, _, _ := strings.Cut(s.Device, ":"); p == prefix {
+				narrowed = append(narrowed, s)
+			}
+		}
+		candidates = narrowed
+	}
+
+	switch len(candidates) {
+	case 1:
+		return candidates[0], nil
+	case 0:
+		return Scanner{}, fmt.Errorf("saved scanner %q (%s) was not found; run with --select to choose another", savedTitle, savedDevice)
+	default:
+		return Scanner{}, fmt.Errorf("multiple scanners match %q; run with --select to choose one", savedTitle)
+	}
+}
