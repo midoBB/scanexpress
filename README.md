@@ -14,6 +14,7 @@ ScanExpress is a command-line application that provides a convenient way to cont
 - Support for scanning multiple pages
 - Support for duplex (double-sided) scanning
 - Automatic PDF generation from scanned images
+- Optional AI-suggested file names (Gemini free tier) using your own glossary
 - Auto-deskew and auto document size detection
 
 ## Demo
@@ -80,6 +81,35 @@ inside the images folder and are deleted once the PDF has been generated, so
 the cache folder is the default place for them. The finished PDF always ends up
 in the save folder. Point `images.folder` elsewhere when you want the images on
 another disk, or to keep them for inspection.
+
+### Automatic file naming (optional)
+
+After the last page is scanned, ScanExpress can ask Google's Gemini (the free
+`gemini-2.5-flash-lite` model) to propose a file name from the first page, such
+as `2025-01-10_quittance_controle-annuel_acme.pdf`. You can edit the proposal
+before the PDF is built; Esc keeps the `scan_<timestamp>.pdf` name. The PDF also
+gets a title, keywords and a one-line summary as metadata.
+
+1. Get a free API key from [Google AI Studio](https://aistudio.google.com/apikey).
+2. Provide it with the `GEMINI_API_KEY` environment variable, or in the config:
+
+```yaml
+llm:
+  api_key: your-key
+  model: gemini-2.5-flash-lite # optional
+```
+
+Without a key the step is skipped and nothing changes. Only the first page,
+downscaled, is sent. Note that on Google's free tier prompts may be used to
+improve their products. If the request fails, the scan name is kept. When the
+date on the document is unreadable, the scan date is used and the confirmation
+screen says so.
+
+Names are built as `YYYY-MM-DD_<type>_<subject>_<issuer>[_<person>].pdf`, in
+lowercase French without accents. To give the model context, edit
+`~/.config/scanexpress/glossary.md` (created on first use). It is sent as-is,
+capped at 8 KB, and holds your people (canonical names and spelling variants),
+the closed list of document types, and issuer aliases.
 
 ## Workflow
 

@@ -7,6 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
+
+	"scanexpress/pkg/namer"
 )
 
 // PDFGenerationResult holds the result of PDF generation
@@ -16,18 +19,46 @@ type PDFGenerationResult struct {
 	OutputPDF string // Path to the generated PDF
 }
 
+// PDFMetadata is embedded in the generated PDF; empty fields are left out
+type PDFMetadata struct {
+	Title    string
+	Subject  string
+	Keywords []string
+}
+
 // GeneratePDFMsg is sent when a PDF has been generated
 type GeneratePDFMsg struct {
 	Result PDFGenerationResult
 }
 
+// img2pdfArgs builds the img2pdf command line. The page files come first
+// because --keywords accepts several values and would swallow them otherwise.
+func img2pdfArgs(pngFiles []string, outPDF string, meta PDFMetadata) []string {
+	args := append([]string{}, pngFiles...)
+	if meta.Title != "" {
+		args = append(args, "--title", meta.Title)
+	}
+	if meta.Subject != "" {
+		args = append(args, "--subject", meta.Subject)
+	}
+	if len(meta.Keywords) > 0 {
+		args = append(args, "--keywords", strings.Join(meta.Keywords, ","))
+	}
+	return append(args, "-o", outPDF)
+}
+
 // GeneratePDF converts scanned images to a PDF document
-// It uses img2pdf to create the PDF from the images in the given directory
-// The PDF is moved to destFolder and the image directory is removed
-func GeneratePDF(imageDir, destFolder string) PDFGenerationResult {
-	// Get the image directory name for the PDF filename
+// It uses img2pdf to create the PDF from the images in the given directory,
+// named pdfName (the image directory's name when empty) and carrying meta.
+// The PDF is moved to destFolder without overwriting an existing file, and the
+// image directory is removed
+func GeneratePDF(imageDir, destFolder, pdfName string, meta PDFMetadata) PDFGenerationResult {
+	// Build under the image directory's name; the final name is applied on move
 	dirName := filepath.Base(imageDir)
 	pdfFile := dirName + ".pdf"
+	if pdfName == "" {
+		pdfName = pdfFile
+	}
 
 	// Get list of all PNG files in the directory
 	pngFiles, err := filepath.Glob(filepath.Join(imageDir, "page_*.png"))
@@ -52,8 +83,7 @@ func GeneratePDF(imageDir, destFolder string) PDFGenerationResult {
 	}
 
 	// Prepare command with img2pdf and all files as individual arguments
-	args := append(pngFiles, "-o", pdfFile)
-	cmd := exec.Command("img2pdf", args...)
+	cmd := exec.Command("img2pdf", img2pdfArgs(pngFiles, pdfFile, meta)...)
 	cmd.Dir = imageDir // Set working directory to the image directory
 	output, err := cmd.CombinedOutput()
 
@@ -66,8 +96,8 @@ func GeneratePDF(imageDir, destFolder string) PDFGenerationResult {
 		}
 	}
 
-	// Move the PDF to the destination folder
-	destPDFPath := filepath.Join(destFolder, pdfFile)
+	// Move the PDF to the destination folder, never over an existing file
+	destPDFPath := namer.UniquePath(destFolder, pdfName)
 	err = moveFile(filepath.Join(imageDir, pdfFile), destPDFPath)
 	if err != nil {
 		return PDFGenerationResult{

@@ -1,12 +1,15 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"scanexpress/pkg/config"
+	"scanexpress/pkg/namer"
 	"scanexpress/pkg/scanner"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -36,12 +39,61 @@ func ScanPageCmd(device string, outputFile string, isDuplex bool, pageNum int) t
 }
 
 // GeneratePDFCmd returns a command that generates a PDF from scanned images
-func GeneratePDFCmd(imageDir, destFolder string) tea.Cmd {
+// An empty pdfName keeps the scan folder's timestamp name
+func GeneratePDFCmd(imageDir, destFolder, pdfName string, meta scanner.PDFMetadata) tea.Cmd {
 	return func() tea.Msg {
-		result := scanner.GeneratePDF(imageDir, destFolder)
+		result := scanner.GeneratePDF(imageDir, destFolder, pdfName, meta)
 		return PDFGeneratedMsg{
 			Result: result,
 		}
+	}
+}
+
+// SuggestNameCmd asks the LLM for a file name for the scanned document
+func SuggestNameCmd(opt namer.Options, firstImage string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		suggestion, err := namer.Suggest(ctx, opt, firstImage)
+		return NameSuggestedMsg{Suggestion: suggestion, Err: err}
+	}
+}
+
+// generatePDF moves to PDF generation with the given name and metadata
+func (m Model) generatePDF(pdfName string, meta scanner.PDFMetadata) (tea.Model, tea.Cmd) {
+	m.State = StateGeneratingPDF
+	return m, tea.Batch(
+		m.Spinner.Tick,
+		GeneratePDFCmd(m.ScanOutputDir, m.SaveFolder, pdfName, meta),
+	)
+}
+
+// afterLastPage starts naming when an API key is configured and the scan has
+// a first page to show the model; otherwise it builds the PDF straight away
+func (m Model) afterLastPage() (tea.Model, tea.Cmd) {
+	key := m.ConfigManager.ResolveAPIKey()
+	if key == "" || len(m.ScannedFiles) == 0 {
+		return m.generatePDF("", scanner.PDFMetadata{})
+	}
+
+	m.State = StateSuggestingName
+	return m, tea.Batch(
+		m.Spinner.Tick,
+		SuggestNameCmd(namer.Options{
+			APIKey:       key,
+			Model:        m.ConfigManager.GetConfig().LLMModel,
+			GlossaryPath: config.GlossaryPath(),
+		}, m.ScannedFiles[0]),
+	)
+}
+
+// pdfMetadata derives the PDF metadata from the confirmed file name and the
+// model's suggestion
+func pdfMetadata(pdfName string, s namer.Suggestion) scanner.PDFMetadata {
+	return scanner.PDFMetadata{
+		Title:    strings.TrimSuffix(pdfName, ".pdf"),
+		Subject:  s.Summary,
+		Keywords: s.Keywords,
 	}
 }
 
@@ -282,12 +334,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 				// Check if we've scanned all pages
 				if m.CurrentPage >= m.PageCount {
-					// Move to PDF generation
-					m.State = StateGeneratingPDF
-					return m, tea.Batch(
-						m.Spinner.Tick,
-						GeneratePDFCmd(m.ScanOutputDir, m.SaveFolder),
-					)
+					return m.afterLastPage()
 				}
 
 				// Move to next page
@@ -328,6 +375,56 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.Type == tea.KeyCtrlC || msg.Type == tea.KeyEsc {
 				return m, tea.Quit
 			}
+		}
+
+	case StateSuggestingName:
+		switch msg := msg.(type) {
+		case spinner.TickMsg:
+			var cmd tea.Cmd
+			m.Spinner, cmd = m.Spinner.Update(msg)
+			return m, cmd
+
+		case NameSuggestedMsg:
+			// Any failure keeps the timestamp name
+			if msg.Err != nil || msg.Suggestion.Name == "" {
+				return m.generatePDF("", scanner.PDFMetadata{})
+			}
+			m.Suggestion = msg.Suggestion
+			m.NameInput.SetValue(strings.TrimSuffix(msg.Suggestion.Name, ".pdf"))
+			m.NameInput.CursorEnd()
+			m.NameInput.Focus()
+			m.State = StateConfirmingName
+			return m, textinput.Blink
+
+		case tea.KeyMsg:
+			switch msg.Type {
+			case tea.KeyEsc:
+				// Skip the suggestion and keep the timestamp name
+				return m.generatePDF("", scanner.PDFMetadata{})
+			case tea.KeyCtrlC:
+				return m, tea.Quit
+			}
+		}
+
+	case StateConfirmingName:
+		switch msg := msg.(type) {
+		case tea.KeyMsg:
+			switch msg.Type {
+			case tea.KeyEnter:
+				name := namer.NormalizeFilename(m.NameInput.Value())
+				return m.generatePDF(name, pdfMetadata(name, m.Suggestion))
+
+			case tea.KeyEsc:
+				// Keep the timestamp name but still embed the metadata
+				return m.generatePDF("", pdfMetadata(filepath.Base(m.ScanOutputDir), m.Suggestion))
+
+			case tea.KeyCtrlC:
+				return m, tea.Quit
+			}
+
+			var cmd tea.Cmd
+			m.NameInput, cmd = m.NameInput.Update(msg)
+			return m, cmd
 		}
 
 	case StateScanComplete:

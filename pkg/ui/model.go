@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"scanexpress/pkg/config"
+	"scanexpress/pkg/namer"
 	"scanexpress/pkg/scanner"
 )
 
@@ -26,6 +27,8 @@ const (
 	StateWaitingForPageScan
 	StateScanningPage
 	StateGeneratingPDF
+	StateSuggestingName
+	StateConfirmingName
 	StateScanComplete
 )
 
@@ -55,6 +58,10 @@ type Model struct {
 
 	// PDF state
 	GeneratedPDF string
+
+	// File naming state
+	NameInput  textinput.Model
+	Suggestion namer.Suggestion
 
 	// Configuration manager
 	ConfigManager *config.ConfigManager
@@ -130,6 +137,13 @@ type PDFGeneratedMsg struct {
 	Result scanner.PDFGenerationResult
 }
 
+// NameSuggestedMsg is sent when the LLM has proposed a file name. The
+// suggestion's Name is empty when the step is disabled or found nothing usable.
+type NameSuggestedMsg struct {
+	Suggestion namer.Suggestion
+	Err        error
+}
+
 // NewModel creates a new UI model
 func NewModel(cm *config.ConfigManager) Model {
 	// Setup spinner
@@ -151,6 +165,11 @@ func NewModel(cm *config.ConfigManager) Model {
 	pci.CharLimit = 3
 	pci.Width = 5
 
+	// Setup text input for the suggested file name
+	ni := textinput.New()
+	ni.CharLimit = 120
+	ni.Width = 60
+
 	// Initialize model
 	m := Model{
 		List:           list.New(make([]list.Item, 0), ItemDelegate{}, 0, 0),
@@ -158,6 +177,7 @@ func NewModel(cm *config.ConfigManager) Model {
 		Spinner:        s,
 		FolderInput:    ti,
 		PageCountInput: pci,
+		NameInput:      ni,
 		ConfigManager:  cm,
 		PageCount:      1,     // Default to 1 page
 		IsDuplex:       false, // Default to single-sided

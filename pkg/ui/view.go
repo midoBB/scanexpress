@@ -61,6 +61,25 @@ func (m Model) View() string {
 			len(m.ScannedFiles),
 		)
 
+	case StateSuggestingName:
+		return fmt.Sprintf("%s Suggesting a file name... (Esc to skip)", m.Spinner.View())
+
+	case StateConfirmingName:
+		dateNote := "date read from the document"
+		if !m.Suggestion.DateFromDocument {
+			dateNote = "date uncertain: scan date used, please check it"
+		}
+		summary := ""
+		if m.Suggestion.Summary != "" {
+			summary = "\n" + m.Suggestion.Summary
+		}
+		return fmt.Sprintf(
+			"Suggested file name (%s):%s\n\n%s.pdf\n\n(Enter to use it, Esc to keep the scan name)",
+			dateNote,
+			summary,
+			m.NameInput.View(),
+		)
+
 	case StateScanComplete:
 		if m.ScanError != nil {
 			return fmt.Sprintf(

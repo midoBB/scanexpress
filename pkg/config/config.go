@@ -14,6 +14,14 @@ func DefaultImagesFolder() string {
 	return path.Join(xdg.CacheHome, "scanexpress")
 }
 
+// DefaultLLMModel is the Gemini model used for file naming when none is set
+const DefaultLLMModel = "gemini-2.5-flash-lite"
+
+// GlossaryPath is the Markdown glossary sent to the model for file naming
+func GlossaryPath() string {
+	return path.Join(xdg.ConfigHome, "scanexpress", "glossary.md")
+}
+
 // Config holds the application configuration
 type Config struct {
 	ScannerDevice string
@@ -22,6 +30,10 @@ type Config struct {
 	// ImagesFolder is where the scanned page images are kept until the PDF is
 	// generated. When empty, DefaultImagesFolder is used.
 	ImagesFolder string
+	// LLMAPIKey and LLMModel configure the optional Gemini file naming step.
+	// The key may also come from the GEMINI_API_KEY environment variable.
+	LLMAPIKey string
+	LLMModel  string
 }
 
 // ConfigManager manages the application configuration
@@ -65,12 +77,29 @@ func (cm *ConfigManager) GetConfig() Config {
 		imagesFolder = DefaultImagesFolder()
 	}
 
+	llmModel := cm.viper.GetString("llm.model")
+	if llmModel == "" {
+		llmModel = DefaultLLMModel
+	}
+
 	return Config{
+		LLMAPIKey:     cm.viper.GetString("llm.api_key"),
+		LLMModel:      llmModel,
 		ScannerDevice: cm.viper.GetString("scanner.device"),
 		ScannerTitle:  cm.viper.GetString("scanner.title"),
 		SaveFolder:    cm.viper.GetString("save.folder"),
 		ImagesFolder:  imagesFolder,
 	}
+}
+
+// ResolveAPIKey returns the Gemini API key: the GEMINI_API_KEY environment
+// variable first, then llm.api_key from the config file. Empty means the file
+// naming step is disabled.
+func (cm *ConfigManager) ResolveAPIKey() string {
+	if key := os.Getenv("GEMINI_API_KEY"); key != "" {
+		return key
+	}
+	return cm.viper.GetString("llm.api_key")
 }
 
 // SaveConfig saves the configuration
