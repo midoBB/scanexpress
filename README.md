@@ -61,6 +61,25 @@ The application stores configuration in `~/.config/scanexpress/config.yaml`. Thi
 
 - Previously selected scanner
 - Default save folder
+- Optional folder for the page images
+
+```yaml
+scanner:
+  device: brother5:bus1;dev4
+  title: Brother DS-740D USB scanner
+save:
+  folder: /home/user/scans
+# Folder that holds the page images until the PDF is built.
+# Defaults to ~/.cache/scanexpress when omitted.
+images:
+  folder: /var/tmp/scanexpress
+```
+
+The page images are written to a timestamped `scan_<YYYYMMDD_HHMMSS>` folder
+inside the images folder and are deleted once the PDF has been generated, so
+the cache folder is the default place for them. The finished PDF always ends up
+in the save folder. Point `images.folder` elsewhere when you want the images on
+another disk, or to keep them for inspection.
 
 ## Workflow
 

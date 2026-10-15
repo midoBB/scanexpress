@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,13 +23,11 @@ type GeneratePDFMsg struct {
 
 // GeneratePDF converts scanned images to a PDF document
 // It uses img2pdf to create the PDF from the images in the given directory
-// After successful generation, it moves the PDF up one directory and removes the image directory
-func GeneratePDF(imageDir string) PDFGenerationResult {
-	// Get the parent directory name for the PDF filename
-	parentDir := filepath.Dir(imageDir)
+// The PDF is moved to destFolder and the image directory is removed
+func GeneratePDF(imageDir, destFolder string) PDFGenerationResult {
+	// Get the image directory name for the PDF filename
 	dirName := filepath.Base(imageDir)
 	pdfFile := dirName + ".pdf"
-	pdfPath := filepath.Join(imageDir, pdfFile)
 
 	// Get list of all PNG files in the directory
 	pngFiles, err := filepath.Glob(filepath.Join(imageDir, "page_*.png"))
@@ -67,14 +66,14 @@ func GeneratePDF(imageDir string) PDFGenerationResult {
 		}
 	}
 
-	// Move the PDF one directory up
-	destPDFPath := filepath.Join(parentDir, pdfFile)
-	err = os.Rename(pdfPath, destPDFPath)
+	// Move the PDF to the destination folder
+	destPDFPath := filepath.Join(destFolder, pdfFile)
+	err = moveFile(filepath.Join(imageDir, pdfFile), destPDFPath)
 	if err != nil {
 		return PDFGenerationResult{
 			Success:   false,
 			Error:     fmt.Errorf("failed to move PDF: %v", err),
-			OutputPDF: pdfPath,
+			OutputPDF: destPDFPath,
 		}
 	}
 
@@ -85,4 +84,34 @@ func GeneratePDF(imageDir string) PDFGenerationResult {
 		Success:   true,
 		OutputPDF: destPDFPath,
 	}
+}
+
+// moveFile moves src to dst, falling back to a copy when src and dst are on
+// different filesystems (the images folder is configurable, so it may well be)
+func moveFile(src, dst string) error {
+	err := os.Rename(src, dst)
+	if err == nil {
+		return nil
+	}
+
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+
+	return os.Remove(src)
 }

@@ -8,11 +8,20 @@ import (
 	"github.com/spf13/viper"
 )
 
+// DefaultImagesFolder is where the page images are kept until the PDF is
+// generated: the program's cache folder, e.g. ~/.cache/scanexpress
+func DefaultImagesFolder() string {
+	return path.Join(xdg.CacheHome, "scanexpress")
+}
+
 // Config holds the application configuration
 type Config struct {
 	ScannerDevice string
 	ScannerTitle  string
 	SaveFolder    string
+	// ImagesFolder is where the scanned page images are kept until the PDF is
+	// generated. When empty, DefaultImagesFolder is used.
+	ImagesFolder string
 }
 
 // ConfigManager manages the application configuration
@@ -51,10 +60,16 @@ func NewConfigManager() (*ConfigManager, error) {
 
 // GetConfig returns the current configuration
 func (cm *ConfigManager) GetConfig() Config {
+	imagesFolder := cm.viper.GetString("images.folder")
+	if imagesFolder == "" {
+		imagesFolder = DefaultImagesFolder()
+	}
+
 	return Config{
 		ScannerDevice: cm.viper.GetString("scanner.device"),
 		ScannerTitle:  cm.viper.GetString("scanner.title"),
 		SaveFolder:    cm.viper.GetString("save.folder"),
+		ImagesFolder:  imagesFolder,
 	}
 }
 
@@ -63,6 +78,12 @@ func (cm *ConfigManager) SaveConfig(config Config) error {
 	cm.viper.Set("scanner.device", config.ScannerDevice)
 	cm.viper.Set("scanner.title", config.ScannerTitle)
 	cm.viper.Set("save.folder", config.SaveFolder)
+
+	// Leave the images folder out of the file when it is the default, so the
+	// config stays free of values the user did not pick
+	if config.ImagesFolder != DefaultImagesFolder() {
+		cm.viper.Set("images.folder", config.ImagesFolder)
+	}
 
 	return cm.viper.WriteConfigAs(cm.path)
 }

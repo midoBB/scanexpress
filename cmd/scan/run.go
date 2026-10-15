@@ -84,11 +84,13 @@ func Run() {
 			model.SelectedDevice = config.ScannerDevice
 			model.SelectedTitle = config.ScannerTitle
 			model.SaveFolder = config.SaveFolder
+			model.ImagesFolder = config.ImagesFolder
 
 			// Skip directly to page count state
 			model.State = ui.StateEnteringPageCount
 
-			fmt.Printf("Using saved scanner: %s\nSave folder: %s\n", config.ScannerTitle, config.SaveFolder)
+			fmt.Printf("Using saved scanner: %s\nSave folder: %s\nImages folder: %s\n",
+				config.ScannerTitle, config.SaveFolder, config.ImagesFolder)
 		}
 
 		// Start the UI program

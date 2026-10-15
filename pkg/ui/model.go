@@ -36,6 +36,9 @@ type Model struct {
 	SelectedDevice string
 	SelectedTitle  string
 	SaveFolder     string
+	// ImagesFolder holds the page images until the PDF is generated.
+	// When empty, config.DefaultImagesFolder is used.
+	ImagesFolder   string
 	PageCount      int
 	IsDuplex       bool
 	State          int
@@ -175,10 +178,21 @@ func NewModel(cm *config.ConfigManager) Model {
 		}
 	}
 
+	m.ImagesFolder = config.ImagesFolder
+
 	// Set default page count to "1"
 	m.PageCountInput.SetValue("1")
 
 	return m
+}
+
+// ImagesBaseFolder returns the folder that holds the page images until the
+// PDF is generated, falling back to the cache folder when none is configured
+func (m Model) ImagesBaseFolder() string {
+	if m.ImagesFolder != "" {
+		return m.ImagesFolder
+	}
+	return config.DefaultImagesFolder()
 }
 
 // ToListItems converts scanners to list items

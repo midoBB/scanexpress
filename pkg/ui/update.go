@@ -36,9 +36,9 @@ func ScanPageCmd(device string, outputFile string, isDuplex bool, pageNum int) t
 }
 
 // GeneratePDFCmd returns a command that generates a PDF from scanned images
-func GeneratePDFCmd(imageDir string) tea.Cmd {
+func GeneratePDFCmd(imageDir, destFolder string) tea.Cmd {
 	return func() tea.Msg {
-		result := scanner.GeneratePDF(imageDir)
+		result := scanner.GeneratePDF(imageDir, destFolder)
 		return PDFGeneratedMsg{
 			Result: result,
 		}
@@ -121,6 +121,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					ScannerDevice: m.SelectedDevice,
 					ScannerTitle:  m.SelectedTitle,
 					SaveFolder:    m.SaveFolder,
+					ImagesFolder:  m.ImagesFolder,
 				})
 				if err != nil {
 					fmt.Printf("Error saving config: %v\n", err)
@@ -223,7 +224,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "enter":
 				// Create timestamp for scan directory
 				timestamp := time.Now().Format("20060102_150405")
-				m.ScanOutputDir = filepath.Join(m.SaveFolder, "scan_"+timestamp)
+				m.ScanOutputDir = filepath.Join(m.ImagesBaseFolder(), "scan_"+timestamp)
 
 				// Create scan directory
 				err := os.MkdirAll(m.ScanOutputDir, 0755)
@@ -285,7 +286,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.State = StateGeneratingPDF
 					return m, tea.Batch(
 						m.Spinner.Tick,
-						GeneratePDFCmd(m.ScanOutputDir),
+						GeneratePDFCmd(m.ScanOutputDir, m.SaveFolder),
 					)
 				}
 
