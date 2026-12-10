@@ -24,20 +24,38 @@ ScanExpress is a command-line application that provides a convenient way to cont
 - `scanimage` (SANE backend) for scanner access
 - `img2pdf` for PDF generation
 
+## Rust rewrite (in progress)
+
+ScanExpress is being rewritten in Rust; the specification is in `TRUTH.md`. The
+Rust binary does not scan anything yet, so use the Go version (below) for real work.
+
+Build prerequisites (Linux x86_64):
+
+- Rust stable, pinned in `mise.toml` (`mise install`)
+- OpenCV 4 development package
+- clang and libclang, used to generate the OpenCV bindings
+
+```bash
+sudo apt install libopencv-dev clang libclang-dev
+make build    # target/release/scanexpress
+make test
+make install  # replaces an installed Go binary
+```
+
 ## Installation
 
 ### From Source
 
-Build and install the application to `$HOME/.local/bin` (default) or a custom path:
+Build and install the Go application to `$HOME/.local/bin` (default) or a custom path:
 
 ```bash
 git clone https://github.com/midoBB/scanexpress.git
 cd scanexpress
-make build
+make go-build
 # Install to default location
-make install
+make go-install
 # Install to a custom location
-make install INSTALL_PATH=/path/to/install
+make go-install INSTALL_PATH=/path/to/install
 ```
 
 ### From Binary

@@ -26,3 +26,9 @@ go.work.sum
 
 # The binary
 scanexpress
+
+# Rust build output
+target/
+
+# Real scans of personal documents, never committed (TRUTH.md §10)
+fixtures/private/

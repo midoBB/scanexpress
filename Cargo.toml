@@ -1,0 +1,21 @@
+[package]
+name = "scanexpress"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+crossterm = "0.29.0"
+directories = "6.0.0"
+flate2 = "1.1.11"
+opencv = { version = "0.102.0", default-features = false, features = ["imgproc", "imgcodecs", "dnn"] }
+pdf-writer = "0.15.0"
+ratatui = "0.30.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_yaml = "0.9.34"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+
+[dev-dependencies]
+tempfile = "3.27.0"
