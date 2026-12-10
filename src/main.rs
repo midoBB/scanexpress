@@ -1,3 +1,5 @@
+// Used by the UI from ticket 10 on.
+#[cfg_attr(not(test), expect(dead_code))]
 mod config;
 mod enhance;
 mod log;
