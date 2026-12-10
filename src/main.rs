@@ -4,9 +4,13 @@ mod config;
 // Used by the UI from ticket 10 on.
 #[cfg_attr(not(test), expect(dead_code))]
 mod enhance;
+#[cfg(test)]
+mod fixtures;
 mod log;
 mod output;
 mod pdf;
+// Used by the UI from ticket 10 on.
+#[cfg_attr(not(test), expect(dead_code))]
 mod rotate;
 // Used by the UI from ticket 10 on.
 #[expect(dead_code)]

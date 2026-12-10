@@ -101,10 +101,12 @@ The Rust implementation is accepted when its output matches this reference on th
 - Every page is rotated to upright: one of 0°, 90°, 180°, 270°, applied with an exact (lossless) 90°-step rotation.
 - Detection runs on the raw scan; rotation is applied before enhancement.
 - **Step 1, axis (0/180 vs 90/270), classic CV:** text lines and form rules are mostly horizontal when upright. Use the dominant line orientation (e.g. horizontal vs vertical projection-profile variance on a binarized, downscaled page, or Hough line angle histogram).
-- **Step 2, up vs down (0 vs 180):** a local orientation classifier run through OpenCV `dnn` (ONNX, shipped with the binary or installed next to it). Classic heuristics (ascender/descender asymmetry) may be tried first in ticket 07, but documents mix French and Arabic print and handwriting, so they are not trusted alone.
-- **Confidence rule:** if the detector is not confident, leave the page as scanned and log it. A wrong rotation is worse than none.
+- **Step 2, up vs down (0 vs 180):** a local orientation classifier run through OpenCV `dnn`: PP-LCNet_x1_0_doc_ori (ONNX, four classes 0/90/180/270, Apache-2.0; provenance in `models/README.md`). The model file is **embedded in the binary** (`include_bytes!`, 6.5 MiB): one file to install, nothing to locate at run time.
+  - It sees the page twice: the centre crop it was trained on, and the whole page squeezed to its input square. Either view alone was at times confidently wrong on parts of the fixtures.
+  - A classic heuristic (ink above vs below the x-height of text lines) was tried and rejected: on document D its answer reversed with the working resolution, and on the document G it was close to even.
+- **Confidence rule:** rotate only if both views name the same turn, the axis of step 1 agrees with it, and the surer view gives it at least 0.8. Otherwise leave the page as scanned and log it. A wrong rotation is worse than none.
 - Fully local, no network (D4).
-- Fixture expectations: document C → 180°; document G → 90° (direction confirmed on the fixture); document A, document D, handwritten notebook page → 0°.
+- Fixture expectations: document C → 180°; document G → 90° clockwise (rotations are the clockwise turn applied); document A, document D, handwritten notebook page → 0°.
 
 ## 8. PDF
 

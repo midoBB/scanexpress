@@ -10,39 +10,13 @@ use opencv::{
 };
 
 use super::v2;
+use crate::fixtures::{self, read};
 
 const MIN_SSIM: f64 = 0.98;
 const MIN_PSNR: f64 = 35.0;
 
 /// An A4 page at 300 dpi.
 const A4: Size = Size::new(2480, 3508);
-
-fn fixtures_dir() -> PathBuf {
-    env::var_os("SCANEXPRESS_FIXTURES").map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/private"),
-        PathBuf::from,
-    )
-}
-
-/// The fixture folders that hold both a scan and its reference.
-fn fixtures() -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(fixtures_dir()) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .map(|entry| entry.expect("readable fixtures folder").path())
-        .filter(|dir| dir.join("raw.png").is_file() && dir.join("v2_ref.png").is_file())
-        .collect();
-    dirs.sort();
-    dirs
-}
-
-fn read(path: PathBuf) -> Mat {
-    let path = path.to_str().expect("UTF-8 fixture path");
-    let page = imgcodecs::imread(path, imgcodecs::IMREAD_COLOR).unwrap();
-    assert!(!page.empty(), "cannot read {path}");
-    page
-}
 
 /// Mean structural similarity over the three channels, with the usual 11×11
 /// Gaussian window of σ = 1.5.
@@ -123,9 +97,9 @@ fn write_side_by_side(name: &str, pages: [&Mat; 3]) -> PathBuf {
 
 #[test]
 fn matches_the_reference_on_every_fixture() {
-    let fixtures = fixtures();
+    let fixtures = fixtures::holding(&["raw.png", "v2_ref.png"]);
     if fixtures.is_empty() {
-        eprintln!("skipped: no fixtures in {}", fixtures_dir().display());
+        eprintln!("skipped: no fixtures in {}", fixtures::dir().display());
         return;
     }
 
