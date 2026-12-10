@@ -31,7 +31,7 @@ pub enum Sides {
 type Run<'a> = dyn FnMut(&mut Command) -> io::Result<Output> + 'a;
 
 /// 24-bit colour as the `brother5` driver names it.
-const COLOUR_MODE: &str = "24bit Color";
+const COLOUR_MODE: &str = "24bit Color[Fast]";
 
 /// Scans one sheet into `folder` and returns its page files in side order:
 /// `page_NNN.png`, or `page_NNN_A.png` and `page_NNN_B.png`.
@@ -533,6 +533,8 @@ which came with this software (README, FAQ, manpages).
         let (dir, mut config, config_path) = configured();
         let folder = dir.path().join("scan_20261210_162652");
         let mut run = |command: &mut Command| {
+            // The colour mode as docs/ds-740d-options.txt lists it, in full.
+            assert!(command.get_args().any(|a| a == "--mode=24bit Color[Fast]"));
             fs::write(output_file(command).unwrap(), "front").unwrap();
             exited(0, "", "")
         };

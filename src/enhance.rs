@@ -8,10 +8,13 @@ use opencv::{
     prelude::*,
 };
 
+/// The resolution the paper estimate's scale is given for.
+const BASE_DPI: f64 = 300.0;
+
 /// The constants of TRUTH.md §6.2. Intensities are fractions of full scale.
 #[derive(Debug, Clone, Copy)]
 struct V2Params {
-    /// Size of the paper estimate relative to the page.
+    /// Size of the paper estimate relative to a page scanned at [`BASE_DPI`].
     background_scale: f64,
     /// Radius of the dilation disk, in pixels of the paper estimate.
     dilate_radius: i32,
@@ -44,9 +47,9 @@ impl Default for V2Params {
     }
 }
 
-/// Whitens the paper and strengthens the ink of an 8-bit BGR page. The result
-/// has the same size and type.
-pub fn v2(src: &Mat) -> opencv::Result<Mat> {
+/// Whitens the paper and strengthens the ink of an 8-bit BGR page scanned at
+/// `dpi`. The result has the same size and type.
+pub fn v2(src: &Mat, dpi: u32) -> opencv::Result<Mat> {
     if src.empty() || src.typ() != core::CV_8UC3 {
         return Err(opencv::Error::new(
             core::StsUnsupportedFormat,
@@ -54,7 +57,10 @@ pub fn v2(src: &Mat) -> opencv::Result<Mat> {
         ));
     }
     let started = Instant::now();
-    let params = V2Params::default();
+    let mut params = V2Params::default();
+    // The dilation disk has to span the same stretch of paper at any
+    // resolution, or it takes the middle of a wide coloured area for paper.
+    params.background_scale *= BASE_DPI / f64::from(dpi);
 
     // Floating point from here on, so that no step bands. Intensities are in
     // 0..1, the range OpenCV expects of a float image.
@@ -249,7 +255,7 @@ mod tests {
 
     #[test]
     fn tinted_paper_turns_white_at_the_same_size() {
-        let out = v2(&page([205, 225, 235], &[])).unwrap();
+        let out = v2(&page([205, 225, 235], &[]), 300).unwrap();
 
         assert_eq!(
             (out.rows(), out.cols(), out.typ()),
@@ -260,7 +266,7 @@ mod tests {
 
     #[test]
     fn grey_ink_darkens_by_the_levels() {
-        let out = v2(&page([255; 3], &[(BLOCK, [128; 3])])).unwrap();
+        let out = v2(&page([255; 3], &[(BLOCK, [128; 3])]), 300).unwrap();
 
         // 255 · (128 − 25.5) / (234.6 − 25.5) = 125
         assert_near(pixel(&out, 340, 440), [125; 3]);
@@ -268,7 +274,7 @@ mod tests {
 
     #[test]
     fn coloured_ink_gains_saturation() {
-        let out = v2(&page([255; 3], &[(BLOCK, [180, 120, 100])])).unwrap();
+        let out = v2(&page([255; 3], &[(BLOCK, [180, 120, 100])]), 300).unwrap();
 
         // Levels give (188.4, 115.2, 90.8): HSL lightness 139.6, saturation
         // 0.423. Saturation × 1.35 at the same hue and lightness:
@@ -277,7 +283,7 @@ mod tests {
 
     #[test]
     fn vivid_ink_is_not_capped_at_full_saturation() {
-        let out = v2(&page([255; 3], &[(BLOCK, [100, 160, 220])])).unwrap();
+        let out = v2(&page([255; 3], &[(BLOCK, [100, 160, 220])]), 300).unwrap();
 
         // Levels give (90.9, 164.0, 237.2): saturation 0.804, × 1.35 = 1.086.
         // Only the channels are clipped; capping saturation would give blue 73.
@@ -286,7 +292,7 @@ mod tests {
 
     #[test]
     fn strong_edges_are_sharpened() {
-        let out = v2(&page([255; 3], &[(BLOCK, [128; 3])])).unwrap();
+        let out = v2(&page([255; 3], &[(BLOCK, [128; 3])]), 300).unwrap();
 
         // Just inside the block, a σ = 1 blur takes 30 % of its value from
         // the white outside: 164, so 125 + 0.6 · (125 − 164) = 102.
@@ -297,7 +303,7 @@ mod tests {
     fn soft_edges_past_half_the_threshold_are_sharpened() {
         // 225 becomes 243 after the levels. At the edge it is 3.5 from the
         // blurred page, over the 2.55 cut-off: 243 − 0.6 · 3.5 = 241.
-        let out = v2(&page([255; 3], &[(BLOCK, [225; 3])])).unwrap();
+        let out = v2(&page([255; 3], &[(BLOCK, [225; 3])]), 300).unwrap();
 
         assert_eq!(pixel(&out, 300, 440), [241; 3]);
     }
@@ -306,10 +312,28 @@ mod tests {
     fn faint_edges_are_not_sharpened() {
         // 230 becomes 249 after the levels: 6 below the white around it, so
         // the difference from the blurred page at the edge is under 2.
-        let out = v2(&page([255; 3], &[(BLOCK, [230; 3])])).unwrap();
+        let out = v2(&page([255; 3], &[(BLOCK, [230; 3])]), 300).unwrap();
 
         assert_near(pixel(&out, 300, 440), [249; 3]);
         assert_near(pixel(&out, 340, 440), [249; 3]);
+    }
+
+    #[test]
+    fn a_wide_coloured_area_keeps_its_colour_at_600_dpi() {
+        // A lavender column 59 mm wide, as a 600 dpi scan holds it. Levels and
+        // saturation of the bare colour, with white paper around it, give the
+        // value expected in its middle.
+        let mut scan =
+            Mat::new_rows_cols_with_default(3200, 2400, core::CV_8UC3, Scalar::all(255.0)).unwrap();
+        let column = Rect::new(500, 600, 1400, 2000);
+        let lavender = Scalar::new(200.0, 160.0, 170.0, 0.0);
+        opencv::imgproc::rectangle(&mut scan, column, lavender, -1, 8, 0).unwrap();
+
+        let out = v2(&scan, 600).unwrap();
+
+        // Levels give (212.8, 164.0, 176.2): HSL lightness 188.4, saturation
+        // 0.367. Saturation × 1.35 at the same hue and lightness:
+        assert_near(pixel(&out, 1200, 1600), [221, 155, 172]);
     }
 
     #[test]
@@ -317,7 +341,7 @@ mod tests {
         let grey =
             Mat::new_rows_cols_with_default(10, 10, core::CV_8UC1, Scalar::all(0.0)).unwrap();
 
-        assert!(v2(&grey).is_err());
-        assert!(v2(&Mat::default()).is_err());
+        assert!(v2(&grey, 300).is_err());
+        assert!(v2(&Mat::default(), 300).is_err());
     }
 }

@@ -110,7 +110,7 @@ fn matches_the_reference_on_every_fixture() {
         let reference = read(dir.join("v2_ref.png"));
 
         let started = Instant::now();
-        let out = v2(&raw).unwrap();
+        let out = v2(&raw, 300).unwrap();
         let elapsed = started.elapsed();
 
         let ssim = ssim(&out, &reference).unwrap();
@@ -127,7 +127,7 @@ fn matches_the_reference_on_every_fixture() {
     let raw = read(fixtures[0].join("raw.png"));
     imgproc::resize(&raw, &mut a4, A4, 0.0, 0.0, imgproc::INTER_CUBIC).unwrap();
     let started = Instant::now();
-    v2(&a4).unwrap();
+    v2(&a4, 300).unwrap();
     eprintln!("A4 at 300 dpi: {:.0?}", started.elapsed());
 
     assert!(failures.is_empty(), "below the thresholds: {failures:#?}");

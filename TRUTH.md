@@ -21,7 +21,7 @@ ScanExpress drives a sheet-fed document scanner from the terminal and produces *
 | D3 | The **V2 enhancement** (§6) is the baseline and the only enhancement mode. | The "strong" variant is rejected: it erased coloured backgrounds, form borders and stamps (document D, document G). |
 | D4 | **AI file naming is dropped.** No Gemini, no glossary, no API keys, no network access of any kind. | `--no-ai`, `llm.*` config keys and `glossary.md` are gone. |
 | D5 | Every page is **auto-rotated upright** using CV (§7). | Covers 90°, 180° and 270°. Seen in practice: 90° (document G), 180° (document C). |
-| D6 | **Lossless end to end.** Pages are 8-bit RGB, kept lossless from scanner to PDF. No JPEG anywhere, no downscaling, no bit-depth reduction. | PDF images use Flate (lossless) compression. |
+| D6 | **Lossless end to end.** Pages are 8-bit RGB, kept lossless from scanner to PDF. No JPEG anywhere, no downscaling, no bit-depth reduction. | PDF images use Flate (lossless) compression. One exception, outside our control: the DS-740D itself sends colour pages as JPEG (§5), so "lossless" holds from the driver's output onward. |
 | D7 | Scanning goes through the SANE `scanimage` CLI. | Proven with the Brother DS-740D (`brother5` backend). |
 | D8 | No OCR, no text layer. | ocrmypdf gave poor results on these documents. |
 
@@ -55,9 +55,30 @@ Processing a page may run while the user feeds the next one; page order in the P
 - Command per sheet, simplex:
   `scanimage --device-name=<dev> --format=png --output-file=<file> --resolution=<dpi> --mode=<colour mode> --source="Automatic Document Feeder(left aligned)" --AutoDeskew=yes --AutoDocumentSize=yes`
 - Duplex: same, with `-b --batch-count=2` (one sheet, both sides; no `--output-file`) in the sheet's own folder and source `"Automatic Document Feeder(left aligned,Duplex)"`; the produced `out*.png` files are renamed to `page_<NNN>_A.png` / `page_<NNN>_B.png`, and **the renamed paths are the ones returned** (the Go version returned the stale `out*.png` paths — do not repeat that bug).
-- Resolution: config `scan.resolution`, default **300** dpi. Colour mode: 24-bit colour (exact option name per `scanimage -A`, ticket 12).
+- Resolution: config `scan.resolution`, default **300** dpi. Colour mode: **`24bit Color[Fast]`**, the driver's only colour mode.
 - Pages are written under `<images folder>/scan_<YYYYMMDD_HHMMSS>/`; page files sort into scan order.
 - **Device re-resolution:** USB device names embed bus/device numbers (e.g. `brother5:bus2;dev2`) and change when the scanner is replugged. When a scan fails with `open of device`, re-list scanners and match by saved title (narrowed by driver prefix if several match); on a unique match, retry once and save the new device name to the config. Otherwise report the error, suggesting `--select`.
+
+### 5.1 What the DS-740D and `brother5` support
+Option list: [`docs/ds-740d-options.txt`](docs/ds-740d-options.txt) (brscan5 1.7.0).
+
+- Resolution: 100, 150, 200, 300, 400, 600 and 1200 dpi. Brother specifies 600 dpi optical; 1200 is interpolated.
+- Colour: 24-bit output (Brother specifies 48-bit internal processing). The other modes are black and white, true grey and error-diffused grey.
+- No gamma option. Brightness and contrast are listed but inactive, in colour and in true grey.
+- **Transfer is JPEG:** in colour the scanner sends one baseline JPEG per page over USB, with 4:2:0 chroma (colour at half the scan resolution) and the same fine quantisation tables at 300 and 600 dpi (mean step 6.3 luma, 8.8 chroma). Seen by capturing the USB reads; the driver offers no option to change it.
+- `AutoDeskew` did not straighten a sheet fed about 20° off, and the end of the page was lost. Feed sheets straight.
+
+### 5.2 300 against 600 dpi
+One simplex sheet (a document with coloured table columns, stamps, handwriting and a signature, about 104 × 146 mm), fed straight at each resolution:
+
+| | 300 dpi | 600 dpi |
+|---|---|---|
+| Scan time | 4.1 s | 7.8 s |
+| V2 time (release build) | 0.16 s | 0.65 s |
+| Handwriting | clear | no visible gain |
+| Small print, stamp lettering | readable | slightly smoother, less grainy |
+
+**300 dpi stays the default:** the gain at 600 dpi is too small for nearly twice the scan time. 600 dpi remains available through the config. The comparison first showed V2 shifting the colours of wide columns at 600 dpi, since fixed (§6.2); the 600 dpi results above are with the fix.
 
 ## 6. Enhancement — V2 baseline
 
@@ -65,10 +86,10 @@ Processing a page may run while the user feeds the next one; page order in the P
 Make the paper white and the ink crisp and vivid, **while keeping every printed element**: coloured column backgrounds, security patterns (guilloche), form borders, logos, stamps, signatures, handwriting.
 
 ### 6.2 Algorithm (per page, 8-bit RGB, full resolution)
-Let W×H be the page size.
+Let W×H be the page size, scanned at `dpi`.
 
 1. **Paper estimate (background):**
-   1. Downscale to 4 % (`INTER_AREA`).
+   1. Downscale to 4 % × 300/`dpi` (`INTER_AREA`): 4 % at 300 dpi, 2 % at 600, so the kernel below spans the same stretch of paper at any resolution.
    2. Grey-level **dilation** (per channel max) with an elliptical (disk) kernel of radius 20 px at that scale (41×41).
    3. Gaussian blur, σ = 8 px at that scale.
    4. Upscale back to exactly W×H (bilinear or bicubic).
@@ -86,7 +107,7 @@ All constants live in one struct with these defaults; they are not exposed in th
 - Very faint pencil may lighten. No document so far lost content.
 
 ### 6.4 Reference recipe (ImageMagick 7, for tests only)
-This is the exact recipe that produced the approved V2 outputs:
+This is the exact recipe that produced the approved V2 outputs, for 300 dpi pages (§6.2 step 1.1 gives the first `-resize` at other resolutions):
 
 ```sh
 magick raw.png -resize 4% -morphology Dilate Disk:20 -blur 0x8 -resize WxH! bg.png

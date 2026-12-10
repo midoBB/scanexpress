@@ -68,7 +68,7 @@ fn work(
     for job in queue {
         match job {
             Job::Page(file) => {
-                let page = process(&file, pages.len(), report)
+                let page = process(&file, document.dpi, pages.len(), report)
                     .with_context(|| format!("cannot process {}", file.display()))
                     .with_context(kept)?;
                 pages.push(page);
@@ -95,7 +95,7 @@ fn work(
     Ok(())
 }
 
-fn process(file: &Path, index: usize, report: &impl Fn(Event)) -> Result<Mat> {
+fn process(file: &Path, dpi: u32, index: usize, report: &impl Fn(Event)) -> Result<Mat> {
     let name = file.to_str().context("the path is not UTF-8")?;
     let raw = imgcodecs::imread(name, imgcodecs::IMREAD_COLOR)?;
     ensure!(!raw.empty(), "not a readable image");
@@ -107,7 +107,7 @@ fn process(file: &Path, index: usize, report: &impl Fn(Event)) -> Result<Mat> {
         page: index,
         turn: rotate::is_sure(confidence).then_some(rotation),
     });
-    let enhanced = enhance::v2(&upright)?;
+    let enhanced = enhance::v2(&upright, dpi)?;
     report(Event::Enhanced { page: index });
     Ok(enhanced)
 }
