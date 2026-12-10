@@ -2,7 +2,7 @@
 
 This file is the specification for the **from-scratch Rust rewrite** of ScanExpress.
 When this file and the code disagree, this file wins; change it deliberately, not silently.
-The Go code in this repository is the old implementation: read it for behaviour reference only, never port it line by line.
+The old Go implementation was removed at cut-over (ticket 14); it remains in the git history.
 
 Work is split into tickets under [`tickets/`](tickets/). Each ticket names the sections of this file it implements.
 

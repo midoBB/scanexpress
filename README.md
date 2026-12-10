@@ -1,57 +1,159 @@
 # ScanExpress
 
-A simple and efficient document scanning utility written in Go with a terminal user interface.
+Scan documents from the terminal into one PDF each, at the best image quality
+the scanner and processing can give. File size is not a goal.
 
-## Overview
+ScanExpress is built around the Brother DS-740D, a sheet-fed scanner, and its
+`brother5` SANE driver. Other scanners are untested, and the scan options are
+that driver's.
 
-ScanExpress is a command-line application that provides a convenient way to control document scanners, scan multiple pages, and automatically generate PDF documents from the scanned images. It uses the `scanimage` utility under the hood and provides a friendly TUI (Terminal User Interface) built with [Bubble Tea](https://github.com/charmbracelet/bubbletea).
-
-## Features
-
-- Auto-detect available scanners
-- Save scanner configuration for future use
-- Simple TUI for selecting scanners and configuring scan options
-- Support for scanning multiple pages
-- Support for duplex (double-sided) scanning
-- Automatic PDF generation from scanned images
-- Optional AI-suggested file names (Gemini free tier) using your own glossary
-- Auto-deskew and auto document size detection
-
-## Demo
+Each page is turned upright, its paper whitened and its ink sharpened, and then
+stored losslessly in the PDF. Everything runs on your machine: there is no
+network access, and no OCR or text layer.
 
 ## Requirements
 
-- `scanimage` (SANE backend) for scanner access
-- `img2pdf` for PDF generation
+- Linux on x86_64
+- `scanimage` (package `sane-utils`)
+- Brother's `brscan5` driver for the DS-740D
+- OpenCV 4
 
-## Rust rewrite (in progress)
-
-ScanExpress is being rewritten in Rust; the specification is in `TRUTH.md`. The
-Rust binary does not scan anything yet, so use the Go version (below) for real work.
-
-Build prerequisites (Linux x86_64):
+To build from source, also:
 
 - Rust stable, pinned in `mise.toml` (`mise install`)
-- OpenCV 4 development package
 - clang and libclang, used to generate the OpenCV bindings
 
 ```bash
-sudo apt install libopencv-dev clang libclang-dev
-make build    # target/release/scanexpress
-make test
-make install  # replaces an installed Go binary
+sudo apt install sane-utils libopencv-dev clang libclang-dev
 ```
 
-### Running a release binary
+## Installation
 
-The release binary is for Ubuntu 26.04 on x86_64. It needs the OpenCV 4.10
-libraries, and `scanimage` to scan:
+### From source
+
+```bash
+git clone https://github.com/midoBB/scanexpress.git
+cd scanexpress
+make install                                # into ~/.local/bin
+make install INSTALL_PATH=/path/to/install  # or elsewhere
+```
+
+### Release binary
+
+The binary on the [releases page](https://github.com/midoBB/scanexpress/releases)
+is for Ubuntu 26.04 on x86_64. It needs the OpenCV 4.10 libraries, and
+`scanimage` to scan:
 
 ```bash
 sudo apt install libopencv-core410 libopencv-imgproc410 libopencv-imgcodecs410 libopencv-dnn410 sane-utils
 chmod +x scanexpress-<tag>-linux-x86_64
 ./scanexpress-<tag>-linux-x86_64 --version
 ```
+
+## Usage
+
+```bash
+scanexpress            # scan one document
+scanexpress --select   # choose the scanner and save folder again
+```
+
+`-s` is short for `--select`; `--help` and `--version` do what they say.
+
+1. On the first run, or with `--select`, pick a scanner and a save folder. The
+   folder is created if it does not exist. Later runs reuse both.
+2. Enter the number of sheets (default 1). ↑, `k` or `p` add one; ↓, `j` or
+   `n` take one away.
+3. Answer whether to scan both sides (`y`/`n`, then Enter).
+4. Put each sheet in the scanner and press Enter.
+5. The PDF is built after the last sheet, and its path is shown.
+
+Esc or Ctrl+C quits at any prompt.
+
+Feed sheets straight: the scanner's deskew does not straighten a sheet fed well
+off, and the end of the page can be lost.
+
+If the scanner was replugged and now has another device name, ScanExpress looks
+it up by its model name, retries, and saves the new name. If it cannot tell
+which scanner to use, run with `--select`.
+
+## Output
+
+The PDF is named `scan_<YYYYMMDD_HHMMSS>.pdf`, after the time the scan started,
+and goes into the save folder. An existing file is never overwritten: `_2`,
+`_3` and so on are added instead.
+
+It has one page per scanned side, in scan order, at the size of the sheet. The
+images are 8-bit colour with lossless (Flate) compression and are never
+resampled. The one lossy step is out of reach: the DS-740D sends colour pages to
+the computer as JPEG.
+
+## Configuration
+
+`~/.config/scanexpress/config.yaml`:
+
+```yaml
+scanner:
+  device: brother5:bus2;dev2
+  title: Brother DS-740D USB scanner
+save:
+  folder: /home/user/scans
+images:
+  folder: /var/tmp/scanexpress   # optional, default ~/.cache/scanexpress
+scan:
+  resolution: 300                # optional, in dpi, default 300
+```
+
+`scanner` and `save` are written for you. Config files from earlier versions
+still work; keys that are no longer used are ignored and kept.
+
+At 600 dpi a sheet takes nearly twice as long to scan, for very little visible
+gain.
+
+Page images are written to a `scan_<YYYYMMDD_HHMMSS>` folder inside the images
+folder, which is deleted once the PDF is safely in the save folder. If anything
+fails, it is kept and you are told where it is.
+
+The log is at `~/.local/state/scanexpress/scanexpress.log`.
+
+## Image processing
+
+### Rotation
+
+A page fed sideways or upside down is turned upright, in exact 90° steps. The
+direction of the text lines is checked, and a small orientation model built
+into the binary says which way is up. The page is turned only when these agree
+with enough confidence; otherwise it is left as scanned, which the progress list
+and the log say. A wrong turn is worse than none.
+
+The model is PP-LCNet_x1_0_doc_ori (Apache-2.0); see
+[`models/README.md`](models/README.md).
+
+### Enhancement
+
+Every page gets the same treatment, with nothing to configure. The paper's
+shade and tint are estimated and divided out, so it comes out white, and then
+contrast, colour saturation and sharpness are raised. Coloured backgrounds,
+security patterns, form borders, logos, stamps, signatures and handwriting are
+meant to stay.
+
+Two limitations:
+
+- A fold that crosses a large coloured area stays visible as a darker band.
+- Very faint pencil may lighten.
+
+## Development
+
+[`TRUTH.md`](TRUTH.md) is the specification, and the work is split into
+[`tickets/`](tickets/).
+
+```bash
+make build   # target/release/scanexpress
+make test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+```
+
+The PDF tests need `poppler-utils`.
 
 The enhancement is checked against ImageMagick 7 output on private scans, which
 are never committed. To make a fixture from a scanner PDF (needs `pdfimages` and
@@ -62,109 +164,6 @@ scripts/make-fixture.sh scan.pdf doc-c   # into fixtures/private/doc-c/
 cargo test --release reference -- --nocapture
 ```
 
-## Installation
+## License
 
-### From Source
-
-Build and install the Go application to `$HOME/.local/bin` (default) or a custom path:
-
-```bash
-git clone https://github.com/midoBB/scanexpress.git
-cd scanexpress
-make go-build
-# Install to default location
-make go-install
-# Install to a custom location
-make go-install INSTALL_PATH=/path/to/install
-```
-
-### From Binary
-
-Download the latest release from the [releases page](https://github.com/midoBB/scanexpress/releases).
-
-## Usage
-
-Run the application:
-
-```bash
-./scanexpress
-```
-
-### Command-line Options
-
-- `-s, --select`: Force scanner selection even if one is already configured
-- `-n, --no-ai`: Skip AI file naming and keep the `scan_<timestamp>.pdf` name, even when an API key is set
-
-### Configuration
-
-The application stores configuration in `~/.config/scanexpress/config.yaml`. This includes:
-
-- Previously selected scanner
-- Default save folder
-- Optional folder for the page images
-
-```yaml
-scanner:
-  device: brother5:bus1;dev4
-  title: Brother DS-740D USB scanner
-save:
-  folder: /home/user/scans
-# Folder that holds the page images until the PDF is built.
-# Defaults to ~/.cache/scanexpress when omitted.
-images:
-  folder: /var/tmp/scanexpress
-```
-
-The page images are written to a timestamped `scan_<YYYYMMDD_HHMMSS>` folder
-inside the images folder and are deleted once the PDF has been generated, so
-the cache folder is the default place for them. The finished PDF always ends up
-in the save folder. Point `images.folder` elsewhere when you want the images on
-another disk, or to keep them for inspection.
-
-### Automatic file naming (optional)
-
-After the last page is scanned, ScanExpress can ask Google's Gemini (the free
-`gemini-flash-lite-latest` model) to propose a file name from the first page, such
-as `2025-01-10_quittance_controle-annuel_acme.pdf`. You can edit the proposal
-before the PDF is built; Esc keeps the `scan_<timestamp>.pdf` name. The PDF also
-gets a title, keywords and a one-line summary as metadata.
-
-1. Get a free API key from [Google AI Studio](https://aistudio.google.com/apikey).
-2. Provide it with the `GEMINI_API_KEY` environment variable, or in the config:
-
-```yaml
-llm:
-  api_key: your-key
-  model: gemini-flash-lite-latest # optional
-```
-
-Without a key the step is skipped and nothing changes. Only the first page,
-downscaled, is sent. Note that on Google's free tier prompts may be used to
-improve their products. If the request fails, the scan name is kept and the
-completion screen says why; details are in
-`~/.local/state/scanexpress/scanexpress.log`.
-
-The date in the name is always the document's own, never the scan date. When it
-is doubtful the confirmation screen asks you to check it, and when none is
-readable the name starts with `0000-00-00` for you to fill in.
-
-Names are built as `YYYY-MM-DD_<type>_<subject>_<issuer>[_<person>].pdf`, in
-lowercase French without accents. To give the model context, edit
-`~/.config/scanexpress/glossary.md` (created on first use). It is sent as-is,
-capped at 8 KB, and holds your people (canonical names and spelling variants),
-the closed list of document types, and issuer aliases.
-
-## Workflow
-
-1. Select a scanner from the list of available devices
-2. Choose a folder to save scanned documents
-3. Enter the number of pages to scan
-4. Select scan mode (single-sided or duplex)
-5. Follow the prompts to scan documents
-6. A PDF will be automatically generated when scanning is complete
-
-## Todo / Roadmap
-
-- Better input for duplex/single page scans
-- Add a progress bar
-- Add the option to customize the DPI and other scan parameters in the TUI or in the config file
+See [`LICENSE.md`](LICENSE.md).
