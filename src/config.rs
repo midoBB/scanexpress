@@ -51,9 +51,7 @@ impl Config {
     /// set are written, never defaults.
     pub fn save(&self, path: &Path) -> Result<()> {
         let write = || -> Result<()> {
-            if let Some(folder) = path.parent() {
-                fs::create_dir_all(folder)?;
-            }
+            create_parent_folder(path)?;
             fs::write(path, serde_yaml::to_string(&self.doc)?)?;
             Ok(())
         };
@@ -131,6 +129,22 @@ pub fn base_dirs() -> Result<BaseDirs> {
     BaseDirs::new().context("no home folder")
 }
 
+/// Creates the folder that the file at `path` goes in.
+pub fn create_parent_folder(path: &Path) -> std::io::Result<()> {
+    match path.parent() {
+        Some(folder) => fs::create_dir_all(folder),
+        None => Ok(()),
+    }
+}
+
+/// An XDG base folder as the specification defines it.
+#[cfg(test)]
+pub fn xdg_dir(variable: &str, home_fallback: &str) -> PathBuf {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap()).join(home_fallback))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,13 +167,6 @@ scanner:
         let path = dir.path().join("config.yaml");
         fs::write(&path, content).unwrap();
         (dir, path)
-    }
-
-    /// An XDG base folder as the specification defines it.
-    fn xdg_dir(variable: &str, home_fallback: &str) -> PathBuf {
-        std::env::var_os(variable)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap()).join(home_fallback))
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! File logging (TRUTH.md §13).
 
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -26,7 +26,10 @@ pub fn init(path: &Path) -> Result<()> {
 pub fn startup(config_path: &Path, config: &Config) {
     let images = match config.images_folder() {
         Ok(folder) => folder.display().to_string(),
-        Err(e) => format!("unknown ({e:#})"),
+        Err(e) => {
+            tracing::error!("cannot find the images folder: {e:#}");
+            "unknown".to_owned()
+        }
     };
     tracing::info!(
         version = %env!("CARGO_PKG_VERSION"),
@@ -40,9 +43,7 @@ pub fn startup(config_path: &Path, config: &Config) {
 /// A subscriber that appends to the file at `path`, creating its folder.
 fn subscriber(path: &Path) -> Result<impl Subscriber + Send + Sync + 'static> {
     let open = || -> Result<_> {
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
-        }
+        config::create_parent_folder(path)?;
         Ok(OpenOptions::new().create(true).append(true).open(path)?)
     };
     let file = open().with_context(|| format!("cannot open log {}", path.display()))?;
@@ -57,6 +58,8 @@ fn subscriber(path: &Path) -> Result<impl Subscriber + Send + Sync + 'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::xdg_dir;
+    use std::fs;
     use tempfile::TempDir;
 
     #[test]
@@ -74,9 +77,7 @@ mod tests {
 
     #[test]
     fn the_default_path_is_in_the_xdg_state_folder() {
-        let base = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap()).join(".local/state"));
+        let base = xdg_dir("XDG_STATE_HOME", ".local/state");
         assert_eq!(
             default_path().unwrap(),
             base.join("scanexpress/scanexpress.log")
