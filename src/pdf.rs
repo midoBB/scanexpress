@@ -1,6 +1,6 @@
 //! Lossless PDF writer (TRUTH.md §8).
 
-use std::{fs, io::Write, path::Path};
+use std::{fs, io::Write, path::Path, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use flate2::{Compression, write::ZlibEncoder};
@@ -23,6 +23,8 @@ pub fn write(path: &Path, pages: &[Mat], dpi: u32, scanned: &ZonedDateTime) -> R
         "a PDF needs non-empty 8-bit colour pages"
     );
 
+    let started = Instant::now();
+
     let mut refs = (1..).map(Ref::new);
     let mut next = move || refs.next().expect("fewer than 2^31 objects");
     let catalog = next();
@@ -32,30 +34,31 @@ pub fn write(path: &Path, pages: &[Mat], dpi: u32, scanned: &ZonedDateTime) -> R
 
     let mut kids = Vec::with_capacity(pages.len());
     for page in pages {
-        let (id, image, content_id) = (next(), next(), next());
-        kids.push(id);
+        let (page_id, image_id, content_id) = (next(), next(), next());
+        kids.push(page_id);
         let (width, height) = (page.cols(), page.rows());
         let points = |pixels: i32| pixels as f32 * 72.0 / dpi as f32;
+        let (width_pt, height_pt) = (points(width), points(height));
 
         let data = deflated_rgb(page)?;
-        let mut xobject = pdf.image_xobject(image, &data);
+        let mut xobject = pdf.image_xobject(image_id, &data);
         xobject.filter(Filter::FlateDecode);
         xobject.width(width).height(height).bits_per_component(8);
         xobject.color_space().device_rgb();
         xobject.finish();
 
         // An image is one unit square: stretch it over the whole page.
-        let name = Name(b"Page");
+        let name = Name(b"Scan");
         let mut content = Content::new();
-        content.transform([points(width), 0.0, 0.0, points(height), 0.0, 0.0]);
+        content.transform([width_pt, 0.0, 0.0, height_pt, 0.0, 0.0]);
         content.x_object(name);
         pdf.stream(content_id, &content.finish());
 
-        let mut leaf = pdf.page(id);
+        let mut leaf = pdf.page(page_id);
         leaf.parent(tree)
-            .media_box(Rect::new(0.0, 0.0, points(width), points(height)))
+            .media_box(Rect::new(0.0, 0.0, width_pt, height_pt))
             .contents(content_id);
-        leaf.resources().x_objects().pair(name, image);
+        leaf.resources().x_objects().pair(name, image_id);
     }
     let count = i32::try_from(kids.len()).context("too many pages")?;
     pdf.pages(tree).kids(kids).count(count);
@@ -63,7 +66,16 @@ pub fn write(path: &Path, pages: &[Mat], dpi: u32, scanned: &ZonedDateTime) -> R
         .producer(TextStr("ScanExpress"))
         .creation_date(pdf_date(scanned)?);
 
-    fs::write(path, pdf.finish()).with_context(|| format!("cannot write {}", path.display()))
+    let bytes = pdf.finish();
+    fs::write(path, &bytes).with_context(|| format!("cannot write {}", path.display()))?;
+    tracing::info!(
+        path = %path.display(),
+        pages = pages.len(),
+        bytes = bytes.len(),
+        elapsed = ?started.elapsed(),
+        "pdf"
+    );
+    Ok(())
 }
 
 /// The local time of `time`, with its offset from UTC.
@@ -98,19 +110,24 @@ mod tests {
     use super::*;
     use crate::fixtures;
 
-    /// A page whose every pixel and channel differ from its neighbours, so
-    /// that swapped channels or shifted rows cannot go unnoticed.
-    fn page(width: i32, height: i32) -> Mat {
+    fn painted(width: i32, height: i32, colour: impl Fn(i32, i32) -> Vec3b) -> Mat {
         let mut page =
             Mat::new_rows_cols_with_default(height, width, core::CV_8UC3, Default::default())
                 .unwrap();
         for y in 0..height {
             for x in 0..width {
-                *page.at_2d_mut::<Vec3b>(y, x).unwrap() =
-                    Vec3b::from([(x * 7) as u8, (y * 11) as u8, 255 - (x + y) as u8]);
+                *page.at_2d_mut::<Vec3b>(y, x).unwrap() = colour(x, y);
             }
         }
         page
+    }
+
+    /// A page whose every pixel and channel differ from its neighbours, so
+    /// that swapped channels or shifted rows cannot go unnoticed.
+    fn page(width: i32, height: i32) -> Mat {
+        painted(width, height, |x, y| {
+            Vec3b::from([(x * 7) as u8, (y * 11) as u8, 255 - (x + y) as u8])
+        })
     }
 
     fn scan_time() -> ZonedDateTime {
@@ -236,13 +253,7 @@ mod tests {
             (true, false) => Vec3b::from([255, 0, 0]),
             (false, false) => Vec3b::from([0, 0, 0]),
         };
-        let mut quarters = page(width, height);
-        for y in 0..height {
-            for x in 0..width {
-                *quarters.at_2d_mut::<Vec3b>(y, x).unwrap() = colour(x, y);
-            }
-        }
-        let (dir, pdf) = written(&[quarters], 100);
+        let (dir, pdf) = written(&[painted(width, height, colour)], 100);
         let prefix = dir.path().join("render");
         let mut render = Command::new("pdftoppm");
         render.args(["-png", "-singlefile", "-r", "100"]);
