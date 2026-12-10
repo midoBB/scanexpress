@@ -199,16 +199,23 @@ fn scan_args(device: &str, dpi: u32, mode: &str, output: Option<&Path>) -> Vec<O
         Some(_) => "Automatic Document Feeder(left aligned)",
         None => "Automatic Document Feeder(left aligned,Duplex)",
     };
-    vec![
+    let mut args: Vec<OsString> = vec![
         format!("--device-name={device}").into(),
         "--format=png".into(),
         target,
+    ];
+    // Without a limit the batch would go on to the next sheet fed in.
+    if output.is_none() {
+        args.push("--batch-count=2".into());
+    }
+    args.extend([
         format!("--resolution={dpi}").into(),
         format!("--mode={mode}").into(),
         format!("--source={source}").into(),
         "--AutoDeskew=yes".into(),
         "--AutoDocumentSize=yes".into(),
-    ]
+    ]);
+    args
 }
 
 /// Fails with a clear message when `scanimage` cannot be run.
@@ -362,6 +369,7 @@ mod tests {
                 "--device-name=brother5:bus2;dev2",
                 "--format=png",
                 "-b",
+                "--batch-count=2",
                 "--resolution=600",
                 "--mode=True Gray",
                 "--source=Automatic Document Feeder(left aligned,Duplex)",

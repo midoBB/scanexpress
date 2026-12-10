@@ -54,7 +54,7 @@ Processing a page may run while the user feeds the next one; page order in the P
 
 - Command per sheet, simplex:
   `scanimage --device-name=<dev> --format=png --output-file=<file> --resolution=<dpi> --mode=<colour mode> --source="Automatic Document Feeder(left aligned)" --AutoDeskew=yes --AutoDocumentSize=yes`
-- Duplex: same, with `-b` in the sheet's own folder and source `"Automatic Document Feeder(left aligned,Duplex)"`; the produced `out*.png` files are renamed to `page_<NNN>_A.png` / `page_<NNN>_B.png`, and **the renamed paths are the ones returned** (the Go version returned the stale `out*.png` paths — do not repeat that bug).
+- Duplex: same, with `-b --batch-count=2` (one sheet, both sides; no `--output-file`) in the sheet's own folder and source `"Automatic Document Feeder(left aligned,Duplex)"`; the produced `out*.png` files are renamed to `page_<NNN>_A.png` / `page_<NNN>_B.png`, and **the renamed paths are the ones returned** (the Go version returned the stale `out*.png` paths — do not repeat that bug).
 - Resolution: config `scan.resolution`, default **300** dpi. Colour mode: 24-bit colour (exact option name per `scanimage -A`, ticket 12).
 - Pages are written under `<images folder>/scan_<YYYYMMDD_HHMMSS>/`; page files sort into scan order.
 - **Device re-resolution:** USB device names embed bus/device numbers (e.g. `brother5:bus2;dev2`) and change when the scanner is replugged. When a scan fails with `open of device`, re-list scanners and match by saved title (narrowed by driver prefix if several match); on a unique match, retry once and save the new device name to the config. Otherwise report the error, suggesting `--select`.
