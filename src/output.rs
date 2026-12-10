@@ -40,6 +40,11 @@ fn place_with(
     let target = move_into(rename, pdf, save_folder, &stem)
         .with_context(|| format!("the pages are kept in {}", page_folder.display()))?;
     tracing::info!(path = %target.display(), "placed");
+    // Have the new name on disk before the pages go. Not every filesystem can
+    // sync a folder, and the PDF is in place either way.
+    if let Err(e) = File::open(save_folder).and_then(|folder| folder.sync_all()) {
+        tracing::warn!("cannot sync {}: {e}", save_folder.display());
+    }
     // The PDF is safe by now, so a folder left behind is not a failed scan.
     if let Err(e) = fs::remove_dir_all(page_folder) {
         tracing::warn!("cannot delete {}: {e}", page_folder.display());
@@ -56,6 +61,10 @@ fn move_into(
     folder: &Path,
     stem: &str,
 ) -> Result<PathBuf> {
+    // A rename moves no data, so the content has to be on disk already.
+    File::open(pdf)
+        .and_then(|file| file.sync_all())
+        .with_context(|| format!("cannot sync {}", pdf.display()))?;
     let (target, mut file) = reserve(folder, stem)?;
     // Only the empty file reserved above is replaced.
     let moved = match rename(pdf, &target) {
@@ -103,9 +112,6 @@ fn reserve(folder: &Path, stem: &str) -> Result<(PathBuf, File)> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf};
-
-    use jiff::ZonedDateTime;
     use tempfile::TempDir;
 
     use super::*;
