@@ -23,7 +23,8 @@ struct V2Params {
     saturation: f64,
     sharpen_sigma: f64,
     sharpen_amount: f64,
-    /// Differences from the blurred page up to this are left alone.
+    /// Twice the difference from the blurred page must pass this for a pixel
+    /// to be sharpened, as in ImageMagick's `-unsharp`.
     sharpen_threshold: f64,
 }
 
@@ -200,10 +201,11 @@ fn unsharp(src: &Mat, params: &V2Params) -> opencv::Result<Mat> {
 
     let mut difference = Mat::default();
     core::absdiff(src, &blurred, &mut difference)?;
+    // The threshold applies to twice the difference.
     let mut faint = Mat::default();
     core::compare(
         &difference,
-        &Scalar::all(params.sharpen_threshold),
+        &Scalar::all(params.sharpen_threshold / 2.0),
         &mut faint,
         core::CMP_LE,
     )?;
@@ -292,9 +294,18 @@ mod tests {
     }
 
     #[test]
+    fn soft_edges_past_half_the_threshold_are_sharpened() {
+        // 225 becomes 243 after the levels. At the edge it is 3.5 from the
+        // blurred page, over the 2.55 cut-off: 243 − 0.6 · 3.5 = 241.
+        let out = v2(&page([255; 3], &[(BLOCK, [225; 3])])).unwrap();
+
+        assert_eq!(pixel(&out, 300, 440), [241; 3]);
+    }
+
+    #[test]
     fn faint_edges_are_not_sharpened() {
         // 230 becomes 249 after the levels: 6 below the white around it, so
-        // the difference from the blurred page at the edge is under 5.
+        // the difference from the blurred page at the edge is under 2.
         let out = v2(&page([255; 3], &[(BLOCK, [230; 3])])).unwrap();
 
         assert_near(pixel(&out, 300, 440), [249; 3]);
