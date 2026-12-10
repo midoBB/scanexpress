@@ -41,8 +41,10 @@ make install INSTALL_PATH=/path/to/install  # or elsewhere
 ### Release binary
 
 The binary on the [releases page](https://github.com/midoBB/scanexpress/releases)
-is for Ubuntu 26.04 on x86_64. It needs the OpenCV 4.10 libraries, and
-`scanimage` to scan:
+is for Ubuntu 26.04 on x86_64. Releases up to v1.1.0 are an older version that
+these instructions do not cover; build from source until a newer one is out.
+
+The binary needs the OpenCV 4.10 libraries, and `scanimage` to scan:
 
 ```bash
 sudo apt install libopencv-core410 libopencv-imgproc410 libopencv-imgcodecs410 libopencv-dnn410 sane-utils
@@ -60,7 +62,8 @@ scanexpress --select   # choose the scanner and save folder again
 `-s` is short for `--select`; `--help` and `--version` do what they say.
 
 1. On the first run, or with `--select`, pick a scanner and a save folder. The
-   folder is created if it does not exist. Later runs reuse both.
+   folder is created if it does not exist. Later runs reuse both, and ask
+   again if the folder is gone.
 2. Enter the number of sheets (default 1). ↑, `k` or `p` add one; ↓, `j` or
    `n` take one away.
 3. Answer whether to scan both sides (`y`/`n`, then Enter).
@@ -150,7 +153,7 @@ Two limitations:
 make build   # target/release/scanexpress
 make test
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --locked -- -D warnings
 ```
 
 The PDF tests need `poppler-utils`.

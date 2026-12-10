@@ -1,6 +1,6 @@
 # ScanExpress — Source of Truth
 
-This file is the specification for the **from-scratch Rust rewrite** of ScanExpress.
+This file is the specification of ScanExpress, **rewritten from scratch in Rust**.
 When this file and the code disagree, this file wins; change it deliberately, not silently.
 The old Go implementation was removed at cut-over (ticket 14); it remains in the git history.
 
