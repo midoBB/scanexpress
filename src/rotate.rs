@@ -12,7 +12,7 @@ use opencv::{
 const MODEL: &[u8] = include_bytes!("../models/doc_orientation.onnx");
 
 /// Under this confidence a page is left as scanned. The classifier tops out near
-/// 0.93, and gives at least 0.86 on every fixture in every orientation.
+/// 0.93, and gives at least 0.89 on every fixture in every orientation.
 const MIN_CONFIDENCE: f32 = 0.8;
 
 /// The clockwise turn that brings a page upright.
@@ -48,11 +48,8 @@ pub fn detect(page: &Mat) -> opencv::Result<(Rotation, f32)> {
     } else {
         0.0
     };
-    let rotation = if confidence >= MIN_CONFIDENCE {
-        guess
-    } else {
-        Rotation::None
-    };
+    let sure = confidence >= MIN_CONFIDENCE;
+    let rotation = if sure { guess } else { Rotation::None };
     tracing::info!(
         ?rotation,
         confidence,
@@ -62,7 +59,7 @@ pub fn detect(page: &Mat) -> opencv::Result<(Rotation, f32)> {
         elapsed = ?started.elapsed(),
         "rotate"
     );
-    if confidence < MIN_CONFIDENCE {
+    if !sure {
         tracing::warn!("orientation unsure, page left as scanned");
     }
     Ok((rotation, confidence))
@@ -97,6 +94,10 @@ fn text_axis(page: &Mat) -> opencv::Result<Option<Axis>> {
     const MARGIN: f64 = 0.05;
     /// Strokes at least this long are form rules, not text.
     const RULE: i32 = 40;
+    /// A pixel is ink if it is this much darker than the mean of the square of
+    /// this side around it.
+    const NEIGHBOURHOOD: i32 = 31;
+    const DARKER_BY: f64 = 15.0;
     const MIN_INK: f64 = 0.005;
     const MIN_RATIO: f64 = 1.5;
 
@@ -127,8 +128,8 @@ fn text_axis(page: &Mat) -> opencv::Result<Option<Axis>> {
         255.0,
         imgproc::ADAPTIVE_THRESH_MEAN_C,
         imgproc::THRESH_BINARY_INV,
-        31,
-        15.0,
+        NEIGHBOURHOOD,
+        DARKER_BY,
     )?;
 
     let mut text = ink.try_clone()?;
@@ -177,8 +178,9 @@ fn profile_variance(mask: &Mat, dim: i32) -> opencv::Result<f64> {
 
 /// The classifier's likeliest turn for the page and its probability, from two
 /// views of it: the centre crop it was trained on, and the whole page squeezed
-/// to the same square, which keeps the header and footer. Either view alone is
-/// at times sure of a wrong answer on part of a page.
+/// to the same square, which keeps the header and footer. The crop alone is
+/// unsure of some pages, and the squeezed page alone is at times sure of a
+/// wrong answer (TRUTH.md §7).
 fn classify(page: &Mat) -> opencv::Result<[(Rotation, f32); 2]> {
     /// Side of the model's square input.
     const INPUT: i32 = 224;
@@ -214,11 +216,14 @@ fn classify(page: &Mat) -> opencv::Result<[(Rotation, f32); 2]> {
     )?;
 
     let mut net = dnn::read_net_from_onnx_buffer(&Vector::from_slice(MODEL))?;
-    Ok([run(&mut net, &cropped)?, run(&mut net, &squeezed)?])
+    Ok([
+        classify_view(&mut net, &cropped)?,
+        classify_view(&mut net, &squeezed)?,
+    ])
 }
 
 /// Runs the model on one 224 × 224 BGR view.
-fn run(net: &mut dnn::Net, view: &Mat) -> opencv::Result<(Rotation, f32)> {
+fn classify_view(net: &mut dnn::Net, view: &Mat) -> opencv::Result<(Rotation, f32)> {
     /// The model's classes are the clockwise turn the page has had: 0, 90, 180
     /// and 270 degrees. These undo them.
     const UNDO: [Rotation; 4] = [
@@ -381,7 +386,8 @@ mod tests {
         let text = fs::read_to_string(dir.join("expected.toml")).unwrap();
         let degrees = text
             .lines()
-            .find_map(|line| line.trim().strip_prefix("rotation"))
+            .map(|line| line.split('#').next().unwrap_or_default().trim())
+            .find_map(|line| line.strip_prefix("rotation"))
             .and_then(|rest| rest.trim().strip_prefix('='))
             .and_then(|value| value.trim().parse::<u32>().ok());
         match degrees {
