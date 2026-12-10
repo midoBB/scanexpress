@@ -81,7 +81,11 @@ fn prompt(app: &App, spinner: char) -> Vec<Line<'_>> {
         }
         Screen::PageCount { input } => vec![
             "How many sheets? (↑ or k/p more, ↓ or j/n fewer, Enter to confirm)".into(),
-            Line::from(input.as_str()).bold(),
+            if input.is_empty() {
+                Line::from("1".dim())
+            } else {
+                Line::from(input.as_str()).bold()
+            },
         ],
         Screen::Sides { sheets, sides } => {
             let answer = match sides {

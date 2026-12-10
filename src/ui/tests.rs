@@ -44,7 +44,7 @@ fn a_saved_setup_goes_straight_to_the_page_count() {
     let (app, effects) = App::new(&config, false, Path::new(HOME));
 
     assert!(effects.is_empty());
-    assert_eq!(app.screen, Screen::PageCount { input: "1".into() });
+    assert_eq!(app.screen, page_count_screen());
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn the_picked_scanner_and_the_edited_folder_are_saved() {
         }]
     );
     app.on_event(Event::Saved(Ok(())));
-    assert_eq!(app.screen, Screen::PageCount { input: "1".into() });
+    assert_eq!(app.screen, page_count_screen());
 }
 
 #[test]
@@ -183,10 +183,22 @@ fn arrows_and_letters_step_the_page_count_but_not_below_one() {
 }
 
 #[test]
+fn typing_a_count_replaces_the_default() {
+    let mut app = at_page_count();
+    typed(&mut app, "3");
+    press(&mut app, KeyCode::Enter);
+
+    assert!(
+        matches!(app.screen, Screen::Sides { sheets: 3, .. }),
+        "{:?}",
+        app.screen
+    );
+}
+
+#[test]
 fn a_typed_page_count_is_used_and_an_invalid_one_means_one() {
     for (typed_in, sheets) in [("12", 12), ("", 1), ("0", 1), ("x", 1)] {
         let mut app = at_page_count();
-        press(&mut app, KeyCode::Backspace);
         typed(&mut app, typed_in);
         press(&mut app, KeyCode::Enter);
 
@@ -220,7 +232,6 @@ fn y_and_n_choose_the_sides_and_enter_starts_the_scan() {
 /// Started on `sheets` sheets, waiting for the first one.
 fn scanning_started(sheets: u32, duplex: bool) -> App {
     let mut app = at_page_count();
-    press(&mut app, KeyCode::Backspace);
     typed(&mut app, &sheets.to_string());
     press(&mut app, KeyCode::Enter);
     if duplex {

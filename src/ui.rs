@@ -301,7 +301,10 @@ impl App {
 }
 
 fn page_count_screen() -> Screen {
-    Screen::PageCount { input: "1".into() }
+    // Nothing typed stands for the default of 1, so a first digit replaces it.
+    Screen::PageCount {
+        input: String::new(),
+    }
 }
 
 /// The number of sheets the typed text stands for: 1 if it is not a count.
