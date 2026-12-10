@@ -317,6 +317,25 @@ mod tests {
         }
     }
 
+    /// Run by hand with the scanner attached and two sheets in the feeder:
+    /// `cargo test real_scanner -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a scanner"]
+    fn real_scanner_scans_a_simplex_and_a_duplex_sheet() {
+        let mut config = Config::load(&Config::default_path().unwrap()).unwrap();
+        // Kept afterwards, so the pages can be looked at.
+        let folder = TempDir::new().unwrap().keep();
+        // A new device name goes to a copy, not to the user's config.
+        let config_path = folder.join("config.yaml");
+        println!("pages are in {}", folder.display());
+
+        for (sheet, sides) in [(1, Sides::Simplex), (2, Sides::Duplex)] {
+            let pages = scan_sheet(&mut config, &config_path, &folder, sheet, sides).unwrap();
+            println!("{sides:?}: {pages:?}");
+            assert!(pages.iter().all(|page| page.is_file()));
+        }
+    }
+
     #[test]
     fn simplex_arguments_name_the_output_file() {
         let output = Path::new("/tmp/scan/page_001.png");
