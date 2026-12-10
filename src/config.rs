@@ -4,7 +4,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use directories::BaseDirs;
 use serde_yaml::{Mapping, Value};
 
@@ -33,12 +33,9 @@ impl Config {
             .with_context(|| format!("invalid config {}", path.display()))?
             .unwrap_or_default();
         let config = Self { doc };
-        if config.explicit_resolution() == Some(None) {
-            bail!(
-                "invalid config {}: scan.resolution must be a positive number",
-                path.display()
-            );
-        }
+        config
+            .explicit_resolution()
+            .with_context(|| format!("invalid config {}", path.display()))?;
         Ok(config)
     }
 
@@ -96,15 +93,21 @@ impl Config {
     /// Scan resolution in dpi.
     pub fn resolution(&self) -> u32 {
         self.explicit_resolution()
+            .ok()
             .flatten()
             .unwrap_or(DEFAULT_RESOLUTION)
     }
 
-    /// `None` if unset, `Some(None)` if set to something unusable.
-    fn explicit_resolution(&self) -> Option<Option<u32>> {
-        let value = self.doc.get("scan")?.get("resolution")?;
+    /// `scan.resolution` if set, or an error if it is unusable.
+    fn explicit_resolution(&self) -> Result<Option<u32>> {
+        let value = self.doc.get("scan").and_then(|scan| scan.get("resolution"));
+        let Some(value) = value.filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
         let dpi = value.as_u64().and_then(|n| u32::try_from(n).ok());
-        Some(dpi.filter(|&n| n > 0))
+        dpi.filter(|&n| n > 0)
+            .map(Some)
+            .context("scan.resolution must be a positive number")
     }
 
     /// A non-empty string at `section.key`.
@@ -131,8 +134,6 @@ fn base_dirs() -> Result<BaseDirs> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::path::Path;
     use tempfile::TempDir;
 
     /// The shape the Go version writes (keys sorted, 4-space indent).
@@ -154,6 +155,13 @@ scanner:
         (dir, path)
     }
 
+    /// An XDG base folder as the specification defines it.
+    fn xdg_dir(variable: &str, home_fallback: &str) -> PathBuf {
+        std::env::var_os(variable)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap()).join(home_fallback))
+    }
+
     #[test]
     fn loads_a_file_written_by_the_go_version() {
         let (_dir, path) = config_file(GO_FILE);
@@ -171,10 +179,7 @@ scanner:
         let (_dir, path) = config_file(GO_FILE);
         let config = Config::load(&path).unwrap();
         assert_eq!(config.resolution(), 300);
-        // The XDG cache folder, ~/.cache unless overridden.
-        let cache = std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap()).join(".cache"));
+        let cache = xdg_dir("XDG_CACHE_HOME", ".cache");
         assert_eq!(config.images_folder().unwrap(), cache.join("scanexpress"));
     }
 
@@ -188,6 +193,12 @@ scanner:
             config.images_folder().unwrap(),
             Path::new("/var/tmp/scanexpress")
         );
+    }
+
+    #[test]
+    fn a_blank_resolution_takes_the_default() {
+        let (_dir, path) = config_file("scan:\n  resolution:\n");
+        assert_eq!(Config::load(&path).unwrap().resolution(), 300);
     }
 
     #[test]
@@ -282,9 +293,7 @@ scanner:
 
     #[test]
     fn the_default_path_is_in_the_xdg_config_folder() {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap()).join(".config"));
+        let base = xdg_dir("XDG_CONFIG_HOME", ".config");
         assert_eq!(
             Config::default_path().unwrap(),
             base.join("scanexpress/config.yaml")
