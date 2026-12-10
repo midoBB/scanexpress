@@ -8,6 +8,8 @@ mod enhance;
 mod fixtures;
 mod log;
 mod output;
+// Used by the UI from ticket 10 on.
+#[cfg_attr(not(test), expect(dead_code))]
 mod pdf;
 // Used by the UI from ticket 10 on.
 #[cfg_attr(not(test), expect(dead_code))]
