@@ -132,7 +132,8 @@ The Rust implementation is accepted when its output matches this reference on th
   - A classic heuristic (share of the ink outside the x-height of text lines that lies above it, over 0.5 when upright) was tried and rejected. At 1000 px the four fixtures gave 0.72, 0.63, 0.67, 0.49 upright and 0.29, 0.37, 0.45, 0.48 upside down; at 1800 px document D reversed (0.23 upright, 0.79 upside down).
 - **Confidence rule:** rotate only if both views name the same turn, the axis of step 1 agrees with it, and the surer view gives it at least 0.8. Otherwise leave the page as scanned and log it. A wrong rotation is worse than none.
 - Fully local, no network (D4).
-- Fixture expectations: document C → 180°; document G → 90° clockwise (rotations are the clockwise turn applied); document A, document D, handwritten notebook page → 0°.
+- Fixture expectations: document C → 180°; document G → 90° clockwise (rotations are the clockwise turn applied); document H → 270°; document A, document D, document B, handwritten notebook page → 0°.
+- **Known limits, seen on two documents added for OCR (§10), not fixed:** the document E (a tilted Arabic form with much handwriting) is left as scanned in all four orientations; and one third-of-a-page piece of the French document F was turned the wrong way, though the whole page is right. Neither carries an `expected.toml`, so neither is a rotation test case.
 
 ## 8. PDF
 
@@ -155,9 +156,10 @@ The Rust implementation is accepted when its output matches this reference on th
 Real scans of personal documents. **They must never be committed** (public repo).
 - Location: `fixtures/private/` (git-ignored), or the folder in `SCANEXPRESS_FIXTURES`.
 - Per fixture: `raw.png` (a 300 dpi scan, extracted from the scanner PDF), `v2_ref.png` (§6.4 recipe), `expected.toml` (rotation, notes).
-- Current set: document A, document G, document C, document D, handwritten notebook page (only the phone-processed image exists; use for rotation only).
+- Current set: document A, document G, document C, document D, document B (French and Arabic print), document H (Arabic form), document F (dense French print), document E (Arabic form), handwritten notebook page (only the phone-processed image exists; use for rotation only).
+- A fixture without `expected.toml` is not a rotation test case (document F, document E: §7).
 - Tests that need fixtures skip cleanly when the folder is absent (CI).
-- OCR adds, per fixture, `text.txt`: strings that must be found in the output (amounts, dates, references, names; French and Arabic). The current set needs at least one Arabic document added.
+- OCR adds, per fixture, `text.txt`: strings that must be found in the output (amounts, dates, references, names; French and Arabic). One string per line under `# printed` or `# handwritten`; other `#` lines are comments. Matching ignores spaces, tatweel and vowel marks, applies Unicode NFKC, and treats curly and straight quotes alike. The strings are transcribed from the scan by eye, never from OCR output.
 
 ## 11. Future candidates (not scheduled)
 
@@ -225,6 +227,9 @@ Measured on 2026-12-10 with the official ONNX files, dummy input, release builds
 | `PP-OCRv6_small_rec`, 48×320 | fails to load | fails to load | runs, 10 ms |
 | `latin_PP-OCRv5_mobile_rec`, 48×320 | fails to load | runs, 19 ms | runs, 9 ms |
 | `arabic_PP-OCRv5_mobile_rec`, 48×320 | fails to load | runs, 19 ms | runs, 9 ms |
+| `PP-OCRv6_medium_det`, 960×704 | not tried | not tried | runs, 540 ms |
+
+The last row was added by ticket 15, which reran the three chosen models (§15.3) on `ort` 2.0.0-rc.10 with 6 threads: output shapes as expected (18710 and 749 classes), 540, 25 and 5 ms.
 
 - `ort` links ONNX Runtime statically (no new runtime package). Its default `download-binaries` feature fetches a prebuilt library at build time.
 - `ort` has no stable 2.0 release (latest: 2.0.0-rc.15).
@@ -232,23 +237,36 @@ Measured on 2026-12-10 with the official ONNX files, dummy input, release builds
 ### 15.3 Models
 **Best quality wins; size and speed do not decide** (§1). Official `PaddlePaddle/*_onnx` repositories on Hugging Face, unmodified, committed under `models/`. Provenance, SHA-256 and licence go in `models/README.md`.
 
-Ticket 15 compares these and records the choice here. The script's are the baseline.
+| Role | Model | ONNX file | Repository revision |
+|---|---|---|---|
+| Detection | `PP-OCRv6_medium_det` | 62.0 MB | `61323801669c338b7891481ec7bac61ce31b576a` |
+| French | `PP-OCRv6_medium_rec` | 76.6 MB | `50c7eacafc52fa7bcf4194e8cd08e46f8558504b` |
+| Arabic | `arabic_PP-OCRv5_mobile_rec` | 8.0 MB | `14aaedcd75825982689ecf5cd64ab33ee083215a` |
 
-| Role | Model | Size |
-|---|---|---|
-| Detection (script's) | `PP-OCRv5_mobile_det` | 4.8 MB |
-| Detection | `PP-OCRv6_medium_det` | 62.0 MB |
-| Detection | `PP-OCRv5_server_det` | about 85 MB |
-| French (script's) | `PP-OCRv6_medium_rec` | 76.6 MB |
-| French | `PP-OCRv5_server_rec` | about 82 MB |
-| Arabic (script's) | `arabic_PP-OCRv5_mobile_rec` | 8.0 MB |
+#### How they were chosen (ticket 15, 2026-12-10)
+Eight fixtures (§10), upright, V2-enhanced with the reference recipe (§6.4) and downscaled to 200 dpi, through PaddleOCR 3.7.0 as the script runs it, the Arabic pass and the line merge included. 219 printed and 16 handwritten strings. "Lines missed" counts printed strings that no output line even resembles (under 60 % of their characters). Time is per page on a 16-core machine with 6 threads, and counts detection twice (once per language).
+
+| Detection | French | Printed found | Latin /136 | Arabic /83 | With digits /52 | Lines missed | Handwritten /16 | s/page |
+|---|---|---|---|---|---|---|---|---|
+| v5 mobile (script) | v6 medium (script) | 153 | 110 | 43 | 31 | 24 | 3 | 5.2 |
+| v5 mobile | v5 server | 143 | 100 | 43 | 31 | 24 | 1 | 5.4 |
+| **v6 medium** | **v6 medium** | **172** | **123** | **49** | **39** | **10** | **4** | 8.8 |
+| v6 medium | v5 server | 164 | 115 | 49 | 38 | 10 | 1 | 8.8 |
+| v5 server | v6 medium | 153 | 109 | 44 | 32 | 26 | 4 | 12.3 |
+| v5 server | v5 server | 144 | 100 | 44 | 30 | 26 | 2 | 12.0 |
+
+- **French:** `PP-OCRv6_medium_rec` beats `PP-OCRv5_server_rec` with every detector.
+- **Detection:** `PP-OCRv6_medium_det` finds the most. Most of its lead over the script's detector is on one page, the document B (26 of 32 against 8), where the script's detector boxes words one by one and whole phrases are lost. On the other seven pages together the two are level (146 against 145 of 187).
+- **Arabic:** no better model has an official release. PaddlePaddle publishes one Arabic recognition model in ONNX, this one; the only other in PaddleOCR's list is the older, less accurate v3, and no v6 or server model is listed as reading Arabic (the v6 and v5 server dictionaries hold no Arabic letters).
+- **Known weakness:** the Arabic model drops numbers inside Arabic lines (years, article numbers); they are absent from its raw output. The merge (§15.4 step 6) keeps the Arabic reading for such lines, so those numbers are not searchable. The script does the same.
+- Handwriting and the typewriter print of the document G stay poor with every combination.
 
 ### 15.4 Pipeline (per page, after §6)
 1. Downscale the enhanced page to **200 dpi** (the script's value). The PDF image stays at full resolution.
-2. **Detection**, with the PaddleX `OCR` pipeline's settings, which differ from the model's `inference.yml` (read from the config, to be confirmed at run time in ticket 17): shortest side at least 64, longest at most 4000, sides rounded to multiples of 32; BGR, scaled by 1/255, mean 0.485/0.456/0.406, std 0.229/0.224/0.225.
-3. **Boxes** (DB post-processing, OpenCV): threshold 0.3, box score 0.6, unclip ratio 1.5. Unclipping grows the minimum-area rectangle by `area × ratio / perimeter` on each side; no polygon-clipping crate.
+2. **Detection**, with the PaddleX `OCR` pipeline's settings, which differ from the model's `inference.yml` (resolved values printed from the engine in ticket 15): shortest side at least 64, longest at most 4000, sides rounded to multiples of 32; BGR, scaled by 1/255, mean 0.485/0.456/0.406, std 0.229/0.224/0.225.
+3. **Boxes** (DB post-processing, OpenCV): threshold 0.3, box score 0.6, unclip ratio 1.5. Unclipping grows the minimum-area rectangle by `area × ratio / perimeter` on each side; no polygon-clipping crate. `PP-OCRv6_medium_det`'s own `inference.yml` says 0.2, 0.45 and 1.4: measured in ticket 15, it did no better (170 printed strings against 172).
 4. **Recognition** per box: perspective crop, height 48, width following the aspect ratio. One pass per language over the same boxes (detection runs once).
-5. **Decoding:** greedy CTC. Classes are: blank, then the `character_dict` of the model's `inference.yml`, then space (counts checked: 749, 838, 18710).
+5. **Decoding:** greedy CTC. Classes are: blank, then the `character_dict` of the model's `inference.yml`, then space (counts checked: 749, 838, 18710). The Arabic model's output is in visual order: PaddleX puts it in reading order with python-bidi's `get_display`, and ScanExpress must do the equivalent before step 6.
 6. **Merge**, as the script: boxes overlapping with IoU > 0.5 are one line; the Arabic reading wins if at least half its letters are Arabic, otherwise the first language's. Order by `round(y / 15)`, then x.
 
 No text-line orientation, no unwarping: pages are already upright (§7). A page §7 left unrotated may get poor text.

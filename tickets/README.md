@@ -25,7 +25,7 @@ Spec: [TRUTH.md §15](../TRUTH.md#15-ocr-text-layer). 19 can run alongside 15–
 
 | # | Ticket | Depends on |
 |---|--------|-----------|
-| 15 | [OCR fixtures and French model choice](15-ocr-model-choice.md) | — |
+| 15 | [OCR fixtures and model choice](15-ocr-model-choice.md) | — |
 | 16 | [Inference runtime and embedded models](16-ocr-runtime.md) | 15 |
 | 17 | [Text detection](17-ocr-detection.md) | 16 |
 | 18 | [Line recognition](18-ocr-recognition.md) | 17 |
