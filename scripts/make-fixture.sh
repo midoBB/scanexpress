@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Make one test fixture (TRUTH.md §10) from a scanner PDF: raw.png is the
 # scanned image, v2_ref.png the reference recipe of §6.4 applied to it.
+# It does not write expected.toml, which is about rotation (ticket 07).
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then

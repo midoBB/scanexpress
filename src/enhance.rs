@@ -10,21 +10,21 @@ use opencv::{
 
 /// The constants of TRUTH.md §6.2. Intensities are fractions of full scale.
 #[derive(Debug, Clone, Copy)]
-pub struct V2Params {
+struct V2Params {
     /// Size of the paper estimate relative to the page.
-    pub background_scale: f64,
+    background_scale: f64,
     /// Radius of the dilation disk, in pixels of the paper estimate.
-    pub dilate_radius: i32,
+    dilate_radius: i32,
     /// Blur of the paper estimate, in its own pixels.
-    pub background_sigma: f64,
-    pub black_point: f64,
-    pub white_point: f64,
+    background_sigma: f64,
+    black_point: f64,
+    white_point: f64,
     /// HSL saturation factor.
-    pub saturation: f64,
-    pub sharpen_sigma: f64,
-    pub sharpen_amount: f64,
+    saturation: f64,
+    sharpen_sigma: f64,
+    sharpen_amount: f64,
     /// Differences from the blurred page up to this are left alone.
-    pub sharpen_threshold: f64,
+    sharpen_threshold: f64,
 }
 
 impl Default for V2Params {
@@ -67,10 +67,10 @@ pub fn v2(src: &Mat) -> opencv::Result<Mat> {
     let mut out = Mat::default();
     sharp.convert_to(&mut out, core::CV_8U, 255.0, 0.0)?;
     tracing::info!(
-        "enhanced {}x{} page in {} ms",
-        out.cols(),
-        out.rows(),
-        started.elapsed().as_millis()
+        width = out.cols(),
+        height = out.rows(),
+        elapsed = ?started.elapsed(),
+        "enhance"
     );
     Ok(out)
 }

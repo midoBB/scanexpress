@@ -69,12 +69,18 @@ fn ssim(a: &Mat, b: &Mat) -> opencv::Result<f64> {
         core::multiply(x, y, &mut out, 1.0, -1)?;
         Ok(out)
     };
-    // x · u + y · v + c
-    let weighted = |u: &Mat, x: f64, v: &Mat, y: f64, c: f64| -> opencv::Result<Mat> {
+    // x · wx + y · wy + offset
+    let weighted = |x: &Mat, wx: f64, y: &Mat, wy: f64, offset: f64| -> opencv::Result<Mat> {
         let mut out = Mat::default();
-        core::add_weighted(u, x, v, y, 0.0, &mut out, -1)?;
+        core::add_weighted(x, wx, y, wy, 0.0, &mut out, -1)?;
         let mut shifted = Mat::default();
-        core::add(&out, &Scalar::all(c), &mut shifted, &core::no_array(), -1)?;
+        core::add(
+            &out,
+            &Scalar::all(offset),
+            &mut shifted,
+            &core::no_array(),
+            -1,
+        )?;
         Ok(shifted)
     };
 
