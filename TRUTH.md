@@ -229,7 +229,7 @@ Measured on 2026-12-10 with the official ONNX files, dummy input, release builds
 | `arabic_PP-OCRv5_mobile_rec`, 48×320 | fails to load | runs, 19 ms | runs, 9 ms |
 | `PP-OCRv6_medium_det`, 960×704 | not tried | not tried | runs, 540 ms |
 
-The last row was added by ticket 15, which reran the three chosen models (§15.3) on `ort` 2.0.0-rc.10 with 6 threads: output shapes as expected (18710 and 749 classes), 540, 25 and 5 ms.
+The last row was added by ticket 15, which reran the three chosen models (§15.3) on `ort` 2.0.0-rc.10 with 6 threads: output shapes as expected (18710 and 749 classes), 540, 25 and 5 ms (a separate run, so not comparable with the timings above).
 
 - `ort` links ONNX Runtime statically (no new runtime package). Its default `download-binaries` feature fetches a prebuilt library at build time.
 - `ort` has no stable 2.0 release (latest: 2.0.0-rc.15).
@@ -237,34 +237,36 @@ The last row was added by ticket 15, which reran the three chosen models (§15.3
 ### 15.3 Models
 **Best quality wins; size and speed do not decide** (§1). Official `PaddlePaddle/*_onnx` repositories on Hugging Face, unmodified, committed under `models/`. Provenance, SHA-256 and licence go in `models/README.md`.
 
-| Role | Model | ONNX file | Repository revision |
+| Role | Model | ONNX file size | Repository revision |
 |---|---|---|---|
 | Detection | `PP-OCRv6_medium_det` | 62.0 MB | `61323801669c338b7891481ec7bac61ce31b576a` |
 | French | `PP-OCRv6_medium_rec` | 76.6 MB | `50c7eacafc52fa7bcf4194e8cd08e46f8558504b` |
 | Arabic | `arabic_PP-OCRv5_mobile_rec` | 8.0 MB | `14aaedcd75825982689ecf5cd64ab33ee083215a` |
 
 #### How they were chosen (ticket 15, 2026-12-10)
-Eight fixtures (§10), upright, V2-enhanced with the reference recipe (§6.4) and downscaled to 200 dpi, through PaddleOCR 3.7.0 as the script runs it, the Arabic pass and the line merge included. 219 printed and 16 handwritten strings. "Lines missed" counts printed strings that no output line even resembles (under 60 % of their characters). Time is per page on a 16-core machine with 6 threads, and counts detection twice (once per language).
+The eight scanned fixtures of §10 (all but the notebook page), upright, V2-enhanced with the reference recipe (§6.4) and downscaled to 200 dpi, through PaddleOCR 3.7.0 as the script runs it, the Arabic pass and the line merge included. 219 printed and 16 handwritten strings. "With digits" is the printed strings holding a digit (amounts, dates, references, phone numbers); "digits misread" is those read wrongly, the others not found being missed altogether. "Lines missed" counts printed strings that no output line even resembles (under 60 % of their characters). Time is per page on a 16-core machine with 6 threads, and counts detection twice (once per language).
 
-| Detection | French | Printed found | Latin /136 | Arabic /83 | With digits /52 | Lines missed | Handwritten /16 | s/page |
-|---|---|---|---|---|---|---|---|---|
-| v5 mobile (script) | v6 medium (script) | 153 | 110 | 43 | 31 | 24 | 3 | 5.2 |
-| v5 mobile | v5 server | 143 | 100 | 43 | 31 | 24 | 1 | 5.4 |
-| **v6 medium** | **v6 medium** | **172** | **123** | **49** | **39** | **10** | **4** | 8.8 |
-| v6 medium | v5 server | 164 | 115 | 49 | 38 | 10 | 1 | 8.8 |
-| v5 server | v6 medium | 153 | 109 | 44 | 32 | 26 | 4 | 12.3 |
-| v5 server | v5 server | 144 | 100 | 44 | 30 | 26 | 2 | 12.0 |
+| Detection | French | Printed found | Latin /136 | Arabic /83 | With digits /52 | Lines missed | Digits misread | Handwritten /16 | s/page |
+|---|---|---|---|---|---|---|---|---|---|
+| v5 mobile (script) | v6 medium (script) | 153 | 110 | 43 | 31 | 24 | 9 | 3 | 5.2 |
+| v5 mobile | v5 server | 143 | 100 | 43 | 31 | 24 | 9 | 1 | 5.4 |
+| **v6 medium** | **v6 medium** | **172** | **123** | **49** | **39** | **10** | **9** | **4** | 8.8 |
+| v6 medium | v5 server | 164 | 115 | 49 | 38 | 10 | 10 | 1 | 8.8 |
+| v5 server | v6 medium | 153 | 109 | 44 | 32 | 26 | 10 | 4 | 12.3 |
+| v5 server | v5 server | 144 | 100 | 44 | 30 | 26 | 12 | 2 | 12.0 |
 
 - **French:** `PP-OCRv6_medium_rec` beats `PP-OCRv5_server_rec` with every detector.
 - **Detection:** `PP-OCRv6_medium_det` finds the most. Most of its lead over the script's detector is on one page, the document B (26 of 32 against 8), where the script's detector boxes words one by one and whole phrases are lost. On the other seven pages together the two are level (146 against 145 of 187).
 - **Arabic:** no better model has an official release. PaddlePaddle publishes one Arabic recognition model in ONNX, this one; the only other in PaddleOCR's list is the older, less accurate v3, and no v6 or server model is listed as reading Arabic (the v6 and v5 server dictionaries hold no Arabic letters).
 - **Known weakness:** the Arabic model drops numbers inside Arabic lines (years, article numbers); they are absent from its raw output. The merge (§15.4 step 6) keeps the Arabic reading for such lines, so those numbers are not searchable. The script does the same.
+- **PaddleOCR-VL**, which PaddleOCR lists as reading Arabic, was not tried: it is a document vision-language model, not a recogniser that fits §15.4, and PaddlePaddle publishes no ONNX release of it.
 - Handwriting and the typewriter print of the document G stay poor with every combination.
+- **Open, to settle before ticket 22:** the chosen detector finds 27 strings the script's setup does not, but loses 7 that it does (5 on the document H, 1 each on the document G and the document F). §15.8 compares string by string, so it is likely to fail as written.
 
 ### 15.4 Pipeline (per page, after §6)
 1. Downscale the enhanced page to **200 dpi** (the script's value). The PDF image stays at full resolution.
-2. **Detection**, with the PaddleX `OCR` pipeline's settings, which differ from the model's `inference.yml` (resolved values printed from the engine in ticket 15): shortest side at least 64, longest at most 4000, sides rounded to multiples of 32; BGR, scaled by 1/255, mean 0.485/0.456/0.406, std 0.229/0.224/0.225.
-3. **Boxes** (DB post-processing, OpenCV): threshold 0.3, box score 0.6, unclip ratio 1.5. Unclipping grows the minimum-area rectangle by `area × ratio / perimeter` on each side; no polygon-clipping crate. `PP-OCRv6_medium_det`'s own `inference.yml` says 0.2, 0.45 and 1.4: measured in ticket 15, it did no better (170 printed strings against 172).
+2. **Detection**, with the PaddleX `OCR` pipeline's settings, which differ from the model's `inference.yml` (read from the config; the side limits, thresholds and unclip ratio were confirmed at run time in ticket 15, the rest is for ticket 17): shortest side at least 64, longest at most 4000, sides rounded to multiples of 32; BGR, scaled by 1/255, mean 0.485/0.456/0.406, std 0.229/0.224/0.225.
+3. **Boxes** (DB post-processing, OpenCV): threshold 0.3, box score 0.6, unclip ratio 1.5. Unclipping grows the minimum-area rectangle by `area × ratio / perimeter` on each side; no polygon-clipping crate. `PP-OCRv6_medium_det`'s own `inference.yml` says 0.2, 0.45 and 1.4: measured in ticket 15, it did no better overall (170 printed strings against 172, though 8 lines missed against 10).
 4. **Recognition** per box: perspective crop, height 48, width following the aspect ratio. One pass per language over the same boxes (detection runs once).
 5. **Decoding:** greedy CTC. Classes are: blank, then the `character_dict` of the model's `inference.yml`, then space (counts checked: 749, 838, 18710). The Arabic model's output is in visual order: PaddleX puts it in reading order with python-bidi's `get_display`, and ScanExpress must do the equivalent before step 6.
 6. **Merge**, as the script: boxes overlapping with IoU > 0.5 are one line; the Arabic reading wins if at least half its letters are Arabic, otherwise the first language's. Order by `round(y / 15)`, then x.
