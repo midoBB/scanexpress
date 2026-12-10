@@ -127,7 +127,7 @@ impl Config {
     }
 }
 
-fn base_dirs() -> Result<BaseDirs> {
+pub fn base_dirs() -> Result<BaseDirs> {
     BaseDirs::new().context("no home folder")
 }
 

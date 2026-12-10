@@ -18,8 +18,12 @@ fn main() -> Result<()> {
     if let Err(e) = log::default_path().and_then(|path| log::init(&path)) {
         eprintln!("warning: {e:#}");
     }
+    run().inspect_err(|e| tracing::error!("{e:#}"))
+}
+
+fn run() -> Result<()> {
     let config_path = Config::default_path()?;
-    let config = Config::load(&config_path).inspect_err(|e| tracing::error!("{e:#}"))?;
+    let config = Config::load(&config_path)?;
     log::startup(&config_path, &config);
     Ok(())
 }

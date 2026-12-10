@@ -5,14 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use directories::BaseDirs;
 use tracing::Subscriber;
 
-use crate::config::Config;
+use crate::config::{self, Config};
 
 /// `~/.local/state/scanexpress/scanexpress.log`, or under `XDG_STATE_HOME`.
 pub fn default_path() -> Result<PathBuf> {
-    let dirs = BaseDirs::new().context("no home folder")?;
+    let dirs = config::base_dirs()?;
     let state = dirs.state_dir().context("no state folder")?;
     Ok(state.join("scanexpress/scanexpress.log"))
 }
@@ -39,7 +38,7 @@ pub fn startup(config_path: &Path, config: &Config) {
 }
 
 /// A subscriber that appends to the file at `path`, creating its folder.
-pub fn subscriber(path: &Path) -> Result<impl Subscriber + Send + Sync + 'static> {
+fn subscriber(path: &Path) -> Result<impl Subscriber + Send + Sync + 'static> {
     let open = || -> Result<_> {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
@@ -50,6 +49,8 @@ pub fn subscriber(path: &Path) -> Result<impl Subscriber + Send + Sync + 'static
     Ok(tracing_subscriber::fmt()
         .with_writer(Mutex::new(file))
         .with_ansi(false)
+        // A failed write would otherwise be reported over the TUI.
+        .log_internal_errors(false)
         .finish())
 }
 
