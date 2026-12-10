@@ -71,7 +71,7 @@ fn scan_sheet_with(
     let dpi = config.resolution();
     let error = match acquire(run, &device, dpi, folder, sheet, sides) {
         Err(e) if e.to_string().contains("open of device") => e,
-        done => return done,
+        other => return other,
     };
     tracing::warn!("{error:#}; looking for the scanner again");
 
@@ -89,8 +89,13 @@ fn scan_sheet_with(
             tracing::error!("{e:#}");
         }
     }
-    acquire(run, &found.device, dpi, folder, sheet, sides)
-        .context("retry failed; run with --select to choose a scanner")
+    acquire(run, &found.device, dpi, folder, sheet, sides).map_err(|e| {
+        if e.to_string().contains("open of device") {
+            anyhow!("{e:#}\nrun with --select to choose a scanner")
+        } else {
+            e
+        }
+    })
 }
 
 /// One attempt at scanning a sheet with `device`.
@@ -148,8 +153,18 @@ fn acquire(
 
 /// Moves the `out1.png` (front) and `out2.png` (back) of a batch in `work` to
 /// `<name>_A.png` and `<name>_B.png` in `folder`, and returns the new paths.
-/// A side the scanner left out is skipped.
+/// A side the scanner left out is skipped. Any other file means the batch ran
+/// on past the sheet, and nothing is moved.
 fn rename_batch(work: &Path, folder: &Path, name: &str) -> Result<Vec<PathBuf>> {
+    for entry in fs::read_dir(work).with_context(|| format!("cannot read {}", work.display()))? {
+        let file = entry?.file_name();
+        if file != "out1.png" && file != "out2.png" {
+            bail!(
+                "more than one sheet was scanned; feed one sheet at a time (files kept in {})",
+                work.display()
+            );
+        }
+    }
     let mut pages = Vec::new();
     for (out, side) in [("out1.png", 'A'), ("out2.png", 'B')] {
         let from = work.join(out);
@@ -160,7 +175,10 @@ fn rename_batch(work: &Path, folder: &Path, name: &str) -> Result<Vec<PathBuf>> 
         fs::rename(&from, &page).with_context(|| format!("cannot rename {}", from.display()))?;
         pages.push(page);
     }
-    // Fails, and so keeps the folder, if the batch held anything else.
+    if pages.len() == 1 {
+        tracing::warn!(page = %pages[0].display(), "only one side was scanned");
+    }
+    // An empty folder left behind does no harm.
     let _ = fs::remove_dir(work);
     Ok(pages)
 }
@@ -544,6 +562,33 @@ which came with this software (README, FAQ, manpages).
     }
 
     #[test]
+    fn a_batch_of_more_than_one_sheet_is_an_error_that_keeps_every_file() {
+        let (dir, mut config, config_path) = configured();
+        let mut run = |command: &mut Command| {
+            write_batch(command, &["out1.png", "out2.png", "out3.png"]);
+            exited(0, "", "")
+        };
+
+        let error = scan_sheet_with(
+            &mut run,
+            &mut config,
+            &config_path,
+            dir.path(),
+            1,
+            Sides::Duplex,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("one sheet"), "{error}");
+        assert_eq!(
+            fs::read_dir(dir.path().join("sheet_001")).unwrap().count(),
+            3
+        );
+        assert!(!dir.path().join("page_001_A.png").exists());
+    }
+
+    #[test]
     fn a_scan_that_produces_no_file_is_an_error() {
         let (dir, mut config, config_path) = configured();
         for sides in [Sides::Simplex, Sides::Duplex] {
@@ -681,6 +726,31 @@ which came with this software (README, FAQ, manpages).
         assert!(error.contains("open of device"), "{error}");
         assert!(error.contains("--select"), "{error}");
         assert_eq!(tried.len(), 2);
+    }
+
+    #[test]
+    fn another_failure_on_retry_is_reported_as_it_is() {
+        let (dir, mut config, config_path) = configured();
+        let listed = format!("device `brother5:bus2;dev2' is a {DS740D}\n");
+        let mut run = |command: &mut Command| match device_arg(command).as_deref() {
+            None => exited(0, &listed, ""),
+            Some("brother5:bus1;dev4") => exited(1, "", CANNOT_OPEN),
+            Some(_) => exited(7, "", "Document feeder out of documents"),
+        };
+
+        let error = scan_sheet_with(
+            &mut run,
+            &mut config,
+            &config_path,
+            dir.path(),
+            1,
+            Sides::Simplex,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("out of documents"), "{error}");
+        assert!(!error.contains("--select"), "{error}");
     }
 
     /// A PATH of one folder holding a `scanimage` file with the given mode.
