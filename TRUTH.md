@@ -6,11 +6,13 @@ The old Go implementation was removed at cut-over (ticket 14); it remains in the
 
 Work is split into tickets under [`tickets/`](tickets/). Each ticket names the sections of this file it implements.
 
+**OCR (§15) is specified but not built.**
+
 ---
 
 ## 1. Purpose
 
-ScanExpress drives a sheet-fed document scanner from the terminal and produces **one PDF per document, at the best image quality the scanner and processing can give**. File size is not a goal: never trade quality for size.
+ScanExpress drives a sheet-fed document scanner from the terminal and produces **one searchable PDF per document, at the best image quality the scanner and processing can give**. File size is not a goal: never trade quality for size.
 
 ## 2. Decisions (fixed)
 
@@ -23,12 +25,14 @@ ScanExpress drives a sheet-fed document scanner from the terminal and produces *
 | D5 | Every page is **auto-rotated upright** using CV (§7). | Covers 90°, 180° and 270°. Seen in practice: 90° (document G), 180° (document C). |
 | D6 | **Lossless end to end.** Pages are 8-bit RGB, kept lossless from scanner to PDF. No JPEG anywhere, no downscaling, no bit-depth reduction. | PDF images use Flate (lossless) compression. One exception, outside our control: the DS-740D itself sends colour pages as JPEG (§5.1), so "lossless" holds from the driver's output onward. |
 | D7 | Scanning goes through the SANE `scanimage` CLI. | Proven with the Brother DS-740D (`brother5` backend). |
-| D8 | No OCR, no text layer. | ocrmypdf gave poor results on these documents. |
+| D8 | Each PDF gets an **invisible OCR text layer**, French and Arabic, written natively in Rust (§15). The page image is untouched. | Replaces "no OCR". The earlier poor results were ocrmypdf's; this follows the PaddleOCR models and logic of `inbox_ocr.py`. |
+| D9 | OCR models and the text-layer font are **embedded in the binary**. | Keeps D4 at run time. Model files are committed to the repository; the build downloads ONNX Runtime (§15.2). If GitHub's file limits get in the way, the repository moves elsewhere. |
 
 ## 3. Out of scope
 
 - AI or any network feature.
-- OCR / searchable PDFs.
+- OCR of PDFs that already exist, or that ScanExpress did not produce.
+- OCR languages other than French and Arabic; handwriting accuracy targets; exporting text to other formats.
 - Black-and-white or "strong / magic" modes.
 - Blank-page removal, page-edge/perspective detection (phone photos), lossy compression options.
 - Non-Linux platforms.
@@ -44,7 +48,7 @@ Future candidates are listed in §11, not built now.
 5. Ask for the save folder (create it if missing) and save the config.
 6. Ask for the page count (default 1; arrows and `k/p` +1, `j/n` −1; invalid input → 1).
 7. Ask simplex or duplex (`y`/`n`, Enter confirms).
-8. For each page (sheet): wait for Enter, scan, then process (§6, §7) and show progress.
+8. For each page (sheet): wait for Enter, scan, then process (§6, §7, §15) and show progress.
 9. After the last page: build the PDF (§8), place it (§9), show the final path or the error.
 10. Esc or Ctrl+C quits at any prompt.
 
@@ -137,6 +141,7 @@ The Rust implementation is accepted when its output matches this reference on th
 - Page size from pixel size and dpi: `width_pt = W / dpi · 72`.
 - Written natively in Rust (e.g. `pdf-writer` + `flate2`/`miniz_oxide`); no `img2pdf` dependency.
 - Metadata: Producer "ScanExpress", CreationDate = scan time. Nothing else.
+- The text layer (§15.5) adds no visible mark and does not change the image data.
 
 ## 9. Output placement
 
@@ -152,6 +157,7 @@ Real scans of personal documents. **They must never be committed** (public repo)
 - Per fixture: `raw.png` (a 300 dpi scan, extracted from the scanner PDF), `v2_ref.png` (§6.4 recipe), `expected.toml` (rotation, notes).
 - Current set: document A, document G, document C, document D, handwritten notebook page (only the phone-processed image exists; use for rotation only).
 - Tests that need fixtures skip cleanly when the folder is absent (CI).
+- OCR adds, per fixture, `text.txt`: strings that must be found in the output (amounts, dates, references, names; French and Arabic). The current set needs at least one Arabic document added.
 
 ## 11. Future candidates (not scheduled)
 
@@ -175,7 +181,12 @@ images:
   folder: /var/tmp/scanexpress   # optional, default ~/.cache/scanexpress
 scan:
   resolution: 300               # optional, new
+ocr:                            # optional (§15)
+  enabled: true                 # default
+  languages: [fr, ar]           # default, in order of preference
 ```
+
+OCR resolution (200 dpi) and thread count are constants, not config keys.
 
 - Unknown keys (e.g. the old `llm.*`) are ignored and preserved on save.
 - Default values are not written back.
@@ -183,7 +194,7 @@ scan:
 ## 13. Logging
 
 - File log at `~/.local/state/scanexpress/scanexpress.log` (the TUI owns the terminal).
-- Log per page: scan command and duration, detected rotation and confidence, enhancement duration, output size. Log every error with its context.
+- Log per page: scan command and duration, detected rotation and confidence, enhancement duration, OCR duration and line count, output size. Never log recognised text. Log every error with its context.
 
 ## 14. Build and release
 
@@ -192,3 +203,67 @@ scan:
 - **One release target only: `x86_64-unknown-linux-gnu` (Linux x64, glibc).** No ARM of any kind, no musl.
   - Why glibc over musl: OpenCV is a large C++ library, and the binary links it dynamically from the system packages. Distribution OpenCV packages are built against glibc; a musl build would need OpenCV and its C++ runtime built from source and linked statically, for no gain on the machines this runs on.
 - `cargo fmt --check`, `cargo clippy -D warnings` and `cargo test` gate every change.
+
+## 15. OCR text layer
+
+Origin: `~/inbox-ocr/inbox_ocr.py` ("the script") and [`docs/inbox-ocr-integration.md`](docs/inbox-ocr-integration.md). Where that note and this section differ, this section wins.
+
+### 15.1 Scope
+The PDF being built gets its text layer as it is written. No PDF is re-read or modified, and existing PDFs are left alone (§3).
+
+ScanExpress replaces `inbox-ocr`, which is deleted once §15.8 passes (ticket 23). Its automatic OCR of other PDFs in the inbox goes with it, on purpose.
+
+### 15.2 Inference runtime
+The `ort` crate (ONNX Runtime), pinned to an exact version, runs detection and recognition. The orientation model stays on OpenCV `dnn`: §7 was measured on it.
+
+Measured on 2026-12-10 with the official ONNX files, dummy input, release builds, 16-core machine. This shows what loads and runs, **not** accuracy.
+
+| Model | OpenCV 4.10 `dnn` | `tract` 0.23.11 | `ort` 2.0.0-rc.10 (6 threads) |
+|---|---|---|---|
+| `PP-OCRv5_mobile_det`, 960×704 | runs, 340 ms | fails to load | runs, 180 ms |
+| `PP-OCRv6_medium_rec`, 48×320 | fails to load | fails to load | runs, 33 ms |
+| `PP-OCRv6_small_rec`, 48×320 | fails to load | fails to load | runs, 10 ms |
+| `latin_PP-OCRv5_mobile_rec`, 48×320 | fails to load | runs, 19 ms | runs, 9 ms |
+| `arabic_PP-OCRv5_mobile_rec`, 48×320 | fails to load | runs, 19 ms | runs, 9 ms |
+
+- `ort` links ONNX Runtime statically (no new runtime package). Its default `download-binaries` feature fetches a prebuilt library at build time.
+- `ort` has no stable 2.0 release (latest: 2.0.0-rc.15).
+
+### 15.3 Models
+**Best quality wins; size and speed do not decide** (§1). Official `PaddlePaddle/*_onnx` repositories on Hugging Face, unmodified, committed under `models/`. Provenance, SHA-256 and licence go in `models/README.md`.
+
+Ticket 15 compares these and records the choice here. The script's are the baseline.
+
+| Role | Model | Size |
+|---|---|---|
+| Detection (script's) | `PP-OCRv5_mobile_det` | 4.8 MB |
+| Detection | `PP-OCRv6_medium_det` | 62.0 MB |
+| Detection | `PP-OCRv5_server_det` | about 85 MB |
+| French (script's) | `PP-OCRv6_medium_rec` | 76.6 MB |
+| French | `PP-OCRv5_server_rec` | about 82 MB |
+| Arabic (script's) | `arabic_PP-OCRv5_mobile_rec` | 8.0 MB |
+
+### 15.4 Pipeline (per page, after §6)
+1. Downscale the enhanced page to **200 dpi** (the script's value). The PDF image stays at full resolution.
+2. **Detection**, with the PaddleX `OCR` pipeline's settings, which differ from the model's `inference.yml` (read from the config, to be confirmed at run time in ticket 17): shortest side at least 64, longest at most 4000, sides rounded to multiples of 32; BGR, scaled by 1/255, mean 0.485/0.456/0.406, std 0.229/0.224/0.225.
+3. **Boxes** (DB post-processing, OpenCV): threshold 0.3, box score 0.6, unclip ratio 1.5. Unclipping grows the minimum-area rectangle by `area × ratio / perimeter` on each side; no polygon-clipping crate.
+4. **Recognition** per box: perspective crop, height 48, width following the aspect ratio. One pass per language over the same boxes (detection runs once).
+5. **Decoding:** greedy CTC. Classes are: blank, then the `character_dict` of the model's `inference.yml`, then space (counts checked: 749, 838, 18710).
+6. **Merge**, as the script: boxes overlapping with IoU > 0.5 are one line; the Arabic reading wins if at least half its letters are Arabic, otherwise the first language's. Order by `round(y / 15)`, then x.
+
+No text-line orientation, no unwarping: pages are already upright (§7). A page §7 left unrotated may get poor text.
+
+### 15.5 Text layer
+- Render mode 3 (invisible), one run per line, in the same page as the image.
+- Font: **DejaVuSans**, embedded whole (Type0, Identity-H, with ToUnicode), licence recorded beside it. No subsetting (§1).
+- Size 0.85 × box height, baseline 0.15 × box height above its bottom, horizontally scaled to the box width.
+- Arabic: port the script's `visual_order` exactly (not full bidi: it keeps dates such as `2025-11-19` intact). No shaping.
+
+### 15.6 Failure policy — a scan is never lost to OCR
+If OCR fails (error or panic) on any page, the PDF is written **without any text layer**, the user is told, and the error is logged. Placement (§9) goes on as usual.
+
+### 15.7 Resource use
+OCR runs on the CPU with a fixed, bounded number of threads.
+
+### 15.8 Acceptance
+On the fixtures, every `text.txt` string the script's output yields to `pdftotext` is also found in ScanExpress's output. Arabic selection and search are checked by hand in a PDF viewer. OCR is on by default once this passes.

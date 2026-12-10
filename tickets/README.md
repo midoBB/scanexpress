@@ -18,3 +18,19 @@ Spec: [TRUTH.md](../TRUTH.md). Do them roughly in order; 06, 07 and 08 can run i
 | 12 | [Scanner settings for best quality](12-scanner-quality.md) | 05, 06 |
 | 13 | [Release CI](13-release-ci.md) | 01, 07 |
 | 14 | [Cut-over: remove Go](14-cutover.md) | all |
+
+## OCR text layer
+
+Spec: [TRUTH.md §15](../TRUTH.md#15-ocr-text-layer). 19 can run alongside 15–18.
+
+| # | Ticket | Depends on |
+|---|--------|-----------|
+| 15 | [OCR fixtures and French model choice](15-ocr-model-choice.md) | — |
+| 16 | [Inference runtime and embedded models](16-ocr-runtime.md) | 15 |
+| 17 | [Text detection](17-ocr-detection.md) | 16 |
+| 18 | [Line recognition](18-ocr-recognition.md) | 17 |
+| 19 | [Language merge and Arabic visual order](19-ocr-merge-arabic.md) | — |
+| 20 | [Invisible text layer in the PDF writer](20-searchable-pdf.md) | 19 |
+| 21 | [OCR in the scan flow](21-ocr-pipeline.md) | 18, 20 |
+| 22 | [Parity acceptance](22-ocr-acceptance.md) | 21 |
+| 23 | [Retire inbox-ocr](23-retire-inbox-ocr.md) | 22 |
