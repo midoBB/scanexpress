@@ -59,17 +59,19 @@ fn shown(app: &App) -> String {
 
 #[test]
 fn skipping_the_selection_shows_what_is_in_use() {
-    let (dir, config) = saved();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(&path, "images:\n  folder: /var/tmp/scans\n").unwrap();
+    let mut config = Config::load(&path).unwrap();
+    config.set_scanner("brother5:bus1;dev4", "Scanner 4");
+    config.set_save_folder(dir.path().to_str().unwrap());
     let (app, _) = App::new(&config, false, Path::new(HOME));
 
     let screen = shown(&app);
     for line in [
         "Scanner: Scanner 4".to_owned(),
         format!("Save folder: {}", dir.path().display()),
-        format!(
-            "Images folder: {}",
-            config.images_folder().unwrap().display()
-        ),
+        "Images folder: /var/tmp/scans".to_owned(),
     ] {
         assert!(screen.contains(&line), "no {line} in {screen}");
     }
