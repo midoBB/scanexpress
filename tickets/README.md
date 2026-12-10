@@ -34,3 +34,4 @@ Spec: [TRUTH.md §15](../TRUTH.md#15-ocr-text-layer). 19 can run alongside 15–
 | 21 | [OCR in the scan flow](21-ocr-pipeline.md) | 18, 20 |
 | 22 | [Parity acceptance](22-ocr-acceptance.md) | 21 |
 | 23 | [Retire inbox-ocr](23-retire-inbox-ocr.md) | 22 |
+| 24 | [Auto-rotation limits on the OCR fixtures](24-rotation-limits.md) | — |

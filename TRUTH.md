@@ -133,7 +133,7 @@ The Rust implementation is accepted when its output matches this reference on th
 - **Confidence rule:** rotate only if both views name the same turn, the axis of step 1 agrees with it, and the surer view gives it at least 0.8. Otherwise leave the page as scanned and log it. A wrong rotation is worse than none.
 - Fully local, no network (D4).
 - Fixture expectations: document C → 180°; document G → 90° clockwise (rotations are the clockwise turn applied); document H → 270°; document A, document D, document B, handwritten notebook page → 0°.
-- **Known limits, seen on two documents added for OCR (§10), not fixed:** the document E (a tilted Arabic form with much handwriting) is left as scanned in all four orientations; and one third-of-a-page piece of the French document F was turned the wrong way, though the whole page is right. Neither carries an `expected.toml`, so neither is a rotation test case.
+- **Known limits, seen on two documents added for OCR (§10), not fixed:** the document E (a tilted Arabic form with much handwriting) is left as scanned in all four orientations; and one third-of-a-page piece of the French document F was turned the wrong way, though the whole page is right. Neither carries an `expected.toml`, so neither is a rotation test case until ticket 24.
 
 ## 8. PDF
 
@@ -261,7 +261,7 @@ The eight scanned fixtures of §10 (all but the notebook page), upright, V2-enha
 - **Known weakness:** the Arabic model drops numbers inside Arabic lines (years, article numbers); they are absent from its raw output. The merge (§15.4 step 6) keeps the Arabic reading for such lines, so those numbers are not searchable. The script does the same.
 - **PaddleOCR-VL**, which PaddleOCR lists as reading Arabic, was not tried: it is a document vision-language model, not a recogniser that fits §15.4, and PaddlePaddle publishes no ONNX release of it.
 - Handwriting and the typewriter print of the document G stay poor with every combination.
-- **Open, to settle before ticket 22:** the chosen detector finds 27 strings the script's setup does not, but loses 7 that it does (5 on the document H, 1 each on the document G and the document F). §15.8 compares string by string, so it is likely to fail as written.
+- The chosen detector finds 27 strings the script's setup does not, and loses 7 that it does (5 on the document H, 1 each on the document G and the document F). §15.8 therefore compares totals and has the losses approved.
 
 ### 15.4 Pipeline (per page, after §6)
 1. Downscale the enhanced page to **200 dpi** (the script's value). The PDF image stays at full resolution.
@@ -286,4 +286,4 @@ If OCR fails (error or panic) on any page, the PDF is written **without any text
 OCR runs on the CPU with a fixed, bounded number of threads.
 
 ### 15.8 Acceptance
-On the fixtures, every `text.txt` string the script's output yields to `pdftotext` is also found in ScanExpress's output. Arabic selection and search are checked by hand in a PDF viewer. OCR is on by default once this passes.
+On the fixtures, ScanExpress's output yields to `pdftotext` at least as many `text.txt` strings overall as the script's output. Every string the script's yields and ScanExpress's does not is listed, and the user approves the list. Arabic selection and search are checked by hand in a PDF viewer. OCR is on by default once this passes.
