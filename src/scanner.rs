@@ -228,8 +228,6 @@ fn scan_args(device: &str, dpi: u32, mode: &str, output: Option<&Path>) -> Vec<O
 }
 
 /// Fails with a clear message when `scanimage` cannot be run.
-// Called at startup from ticket 11 on.
-#[expect(dead_code)]
 pub fn check_scanimage() -> Result<()> {
     check_on_path(env::var_os("PATH").as_deref())
 }

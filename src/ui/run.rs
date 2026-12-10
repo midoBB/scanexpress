@@ -26,6 +26,16 @@ const TICK: Duration = Duration::from_millis(100);
 pub fn run(config: Config, config_path: PathBuf, select: bool) -> Result<()> {
     let home = config::base_dirs()?.home_dir().to_owned();
     let (app, effects) = App::new(&config, select, &home);
+    // Starting at the page count means selection was skipped, so say what is in
+    // use. The lines are there to read once the terminal is given back.
+    if matches!(app.screen, Screen::PageCount { .. }) {
+        println!(
+            "Scanner: {}\nSave folder: {}\nImages folder: {}",
+            config.scanner_title().unwrap_or_default(),
+            config.save_folder().unwrap_or(&home).display(),
+            config.images_folder()?.display(),
+        );
+    }
     let (events, results) = mpsc::channel();
     let mut worker = Worker {
         config: Arc::new(Mutex::new(config)),
