@@ -1,0 +1,235 @@
+//! Drives [`App`] on the terminal and does the work it asks for.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+use std::{fs, mem, panic, thread};
+
+use anyhow::{Context, Result, anyhow};
+use crossterm::event::{self, KeyEventKind};
+use jiff::ZonedDateTime;
+use ratatui::DefaultTerminal;
+
+use super::pipeline::{self, Document, Job};
+use super::{App, Effect, Event, Screen, view};
+use crate::config::{self, Config};
+use crate::scanner::{self, Scanner, Sides};
+
+/// How long to wait for a key before looking for results and redrawing.
+const TICK: Duration = Duration::from_millis(100);
+
+/// Runs the flow of TRUTH.md §4 until the user leaves it, and then says on the
+/// restored terminal where the document went. `select` asks for the scanner and
+/// save folder even if they are saved.
+pub fn run(config: Config, config_path: PathBuf, select: bool) -> Result<()> {
+    let home = config::base_dirs()?.home_dir().to_owned();
+    let (app, effects) = App::new(&config, select, &home);
+    let (events, results) = mpsc::channel();
+    let mut worker = Worker {
+        config: Arc::new(Mutex::new(config)),
+        config_path,
+        events,
+        placing: Arc::default(),
+        document: None,
+    };
+
+    let mut terminal = open_terminal()?;
+    let flow = drive(&mut terminal, app, effects, &mut worker, &results);
+    ratatui::restore();
+    let mut app = flow?;
+
+    // A PDF on its way into the save folder gets there before the process ends.
+    // The lock is never given back, so no other move can start.
+    mem::forget(
+        worker
+            .placing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
+    for event in results.try_iter() {
+        app.on_event(event);
+    }
+    match app.screen {
+        Screen::Done(pdf) => println!("{}", pdf.display()),
+        Screen::Failed(reason) => return Err(anyhow!(reason)),
+        _ => {
+            if let Some(document) = &worker.document {
+                // Only an empty folder can be removed this way.
+                if fs::remove_dir(&document.page_folder).is_err() {
+                    println!(
+                        "stopped; the pages are kept in {}",
+                        document.page_folder.display()
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes over the terminal. A panic on this thread gives it back; one on a
+/// background thread only goes to the log, as the UI carries on.
+fn open_terminal() -> Result<DefaultTerminal> {
+    let terminal = ratatui::try_init()
+        .inspect_err(|_| ratatui::restore())
+        .context("cannot use the terminal")?;
+    let restore_and_report = panic::take_hook();
+    let ui = thread::current().id();
+    panic::set_hook(Box::new(move |info| {
+        tracing::error!("{info}");
+        if thread::current().id() == ui {
+            restore_and_report(info);
+        }
+    }));
+    Ok(terminal)
+}
+
+/// The screen and keyboard loop. Returns the state it was left in.
+fn drive(
+    terminal: &mut DefaultTerminal,
+    mut app: App,
+    mut effects: Vec<Effect>,
+    worker: &mut Worker,
+    results: &Receiver<Event>,
+) -> Result<App> {
+    let mut tick = 0;
+    loop {
+        loop {
+            for effect in effects.drain(..) {
+                if effect == Effect::Quit {
+                    return Ok(app);
+                }
+                worker.perform(effect);
+            }
+            let Ok(result) = results.try_recv() else {
+                break;
+            };
+            effects = app.on_event(result);
+        }
+        terminal.draw(|frame| view::draw(frame, &app, tick))?;
+        if !event::poll(TICK)? {
+            tick += 1;
+        } else if let event::Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            effects = app.on_key(key);
+        }
+    }
+}
+
+/// The document being scanned.
+struct Scanning {
+    page_folder: PathBuf,
+    jobs: Sender<Job>,
+}
+
+/// Does the [`Effect`]s; every result comes back as an [`Event`].
+struct Worker {
+    config: Arc<Mutex<Config>>,
+    config_path: PathBuf,
+    events: Sender<Event>,
+    placing: Arc<Mutex<()>>,
+    document: Option<Scanning>,
+}
+
+impl Worker {
+    fn perform(&mut self, effect: Effect) {
+        match effect {
+            Effect::ListScanners => self
+                .in_background(|| Event::Listed(scanner::list_scanners().map_err(|e| report(&e)))),
+            Effect::SaveSettings { scanner, folder } => {
+                let saved = self.save_settings(&scanner, &folder);
+                self.send(Event::Saved(saved.map_err(|e| report(&e))));
+            }
+            Effect::Start => match self.start() {
+                Ok(document) => self.document = Some(document),
+                Err(e) => self.send(Event::Failed(report(&e))),
+            },
+            Effect::ScanSheet { sheet, sides } => self.scan(sheet, sides),
+            Effect::Process(file) => self.hand_over(Job::Page(file)),
+            Effect::Build => self.hand_over(Job::Build),
+            // The loop ends on it before it gets here.
+            Effect::Quit => {}
+        }
+    }
+
+    fn send(&self, event: Event) {
+        // The receiver outlives the loop that performs effects.
+        let _ = self.events.send(event);
+    }
+
+    /// Runs `work` on its own thread, so that the keyboard stays live.
+    fn in_background(&self, work: impl FnOnce() -> Event + Send + 'static) {
+        let events = self.events.clone();
+        thread::spawn(move || {
+            let event = panic::catch_unwind(panic::AssertUnwindSafe(work))
+                .unwrap_or_else(|_| Event::Failed("scanning crashed (see the log)".into()));
+            // Nobody is listening once the user has quit.
+            let _ = events.send(event);
+        });
+    }
+
+    fn save_settings(&self, scanner: &Scanner, folder: &Path) -> Result<()> {
+        let text = folder.to_str().context("the folder name is not UTF-8")?;
+        fs::create_dir_all(folder).with_context(|| format!("cannot create {text}"))?;
+        let mut config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+        config.set_scanner(&scanner.device, &scanner.title);
+        config.set_save_folder(text);
+        config.save(&self.config_path)
+    }
+
+    /// Makes the page folder of a new document and starts its processing.
+    fn start(&self) -> Result<Scanning> {
+        let config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+        let scanned = ZonedDateTime::now();
+        let name = format!("scan_{}", scanned.strftime("%Y%m%d_%H%M%S"));
+        let page_folder = config.images_folder()?.join(name);
+        let save_folder = config.save_folder().context("no save folder is set")?;
+        fs::create_dir_all(&page_folder)
+            .with_context(|| format!("cannot create {}", page_folder.display()))?;
+        let document = Document {
+            page_folder: page_folder.clone(),
+            save_folder: save_folder.to_owned(),
+            dpi: config.resolution(),
+            scanned,
+        };
+        let events = self.events.clone();
+        let jobs = pipeline::spawn(document, self.placing.clone(), move |event| {
+            let _ = events.send(event);
+        });
+        Ok(Scanning { page_folder, jobs })
+    }
+
+    fn scan(&self, sheet: u32, sides: Sides) {
+        // Without a document, starting it has already failed.
+        let Some(document) = &self.document else {
+            return;
+        };
+        let folder = document.page_folder.clone();
+        let config = self.config.clone();
+        let config_path = self.config_path.clone();
+        self.in_background(move || {
+            let mut config = config.lock().unwrap_or_else(PoisonError::into_inner);
+            let pages = scanner::scan_sheet(&mut config, &config_path, &folder, sheet, sides);
+            Event::SheetScanned(pages.map_err(|e| {
+                let kept = format!("the pages are kept in {}", folder.display());
+                format!("{}\n{kept}", report(&e))
+            }))
+        });
+    }
+
+    fn hand_over(&self, job: Job) {
+        // A processing thread that has gone has already said why.
+        if let Some(document) = &self.document {
+            let _ = document.jobs.send(job);
+        }
+    }
+}
+
+/// Logs a failure and words it for the screen.
+fn report(error: &anyhow::Error) -> String {
+    let reason = format!("{error:#}");
+    tracing::error!("{reason}");
+    reason
+}

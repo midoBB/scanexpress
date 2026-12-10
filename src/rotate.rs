@@ -13,7 +13,7 @@ const MODEL: &[u8] = include_bytes!("../models/doc_orientation.onnx");
 
 /// Under this confidence a page is left as scanned. The classifier tops out near
 /// 0.93, and gives at least 0.89 on every fixture in every orientation.
-const MIN_CONFIDENCE: f32 = 0.8;
+pub const MIN_CONFIDENCE: f32 = 0.8;
 
 /// The clockwise turn that brings a page upright.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
