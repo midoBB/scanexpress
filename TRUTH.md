@@ -1,0 +1,170 @@
+# ScanExpress — Source of Truth
+
+This file is the specification for the **from-scratch Rust rewrite** of ScanExpress.
+When this file and the code disagree, this file wins; change it deliberately, not silently.
+The Go code in this repository is the old implementation: read it for behaviour reference only, never port it line by line.
+
+Work is split into tickets under [`tickets/`](tickets/). Each ticket names the sections of this file it implements.
+
+---
+
+## 1. Purpose
+
+ScanExpress drives a sheet-fed document scanner from the terminal and produces **one PDF per document, at the best image quality the scanner and processing can give**. File size is not a goal: never trade quality for size.
+
+## 2. Decisions (fixed)
+
+| # | Decision | Notes |
+|---|----------|-------|
+| D1 | Rewrite from scratch in **Rust**. | Go code is removed at cut-over (ticket 14). |
+| D2 | Image processing uses **OpenCV** (`opencv` crate, system OpenCV 4.x). | No ImageMagick at runtime. ImageMagick is only used to produce test reference images (§6.4). |
+| D3 | The **V2 enhancement** (§6) is the baseline and the only enhancement mode. | The "strong" variant is rejected: it erased coloured backgrounds, form borders and stamps (document D, document G). |
+| D4 | **AI file naming is dropped.** No Gemini, no glossary, no API keys, no network access of any kind. | `--no-ai`, `llm.*` config keys and `glossary.md` are gone. |
+| D5 | Every page is **auto-rotated upright** using CV (§7). | Covers 90°, 180° and 270°. Seen in practice: 90° (document G), 180° (document C). |
+| D6 | **Lossless end to end.** Pages are 8-bit RGB, kept lossless from scanner to PDF. No JPEG anywhere, no downscaling, no bit-depth reduction. | PDF images use Flate (lossless) compression. |
+| D7 | Scanning goes through the SANE `scanimage` CLI. | Proven with the Brother DS-740D (`brother5` backend). |
+| D8 | No OCR, no text layer. | ocrmypdf gave poor results on these documents. |
+
+## 3. Out of scope
+
+- AI or any network feature.
+- OCR / searchable PDFs.
+- Black-and-white or "strong / magic" modes.
+- Blank-page removal, page-edge/perspective detection (phone photos), lossy compression options.
+- Non-Linux platforms.
+
+Future candidates are listed in §11, not built now.
+
+## 4. User flow
+
+1. Start: `scanexpress [-s|--select]`.
+2. Check that `scanimage` is on `PATH`; exit with a clear message if not.
+3. If a valid saved config exists (scanner device + title + existing save folder) and `--select` is not given, skip to step 6 and print the scanner, save folder and images folder in use.
+4. Otherwise list scanners (`scanimage -L`) and let the user pick one. No scanners → exit with a clear message.
+5. Ask for the save folder (create it if missing) and save the config.
+6. Ask for the page count (default 1; arrows and `k/p` +1, `j/n` −1; invalid input → 1).
+7. Ask simplex or duplex (`y`/`n`, Enter confirms).
+8. For each page (sheet): wait for Enter, scan, then process (§6, §7) and show progress.
+9. After the last page: build the PDF (§8), place it (§9), show the final path or the error.
+10. Esc or Ctrl+C quits at any prompt.
+
+Processing a page may run while the user feeds the next one; page order in the PDF must still match scan order.
+
+## 5. Scanning
+
+- Command per sheet, simplex:
+  `scanimage --device-name=<dev> --format=png --output-file=<file> --resolution=<dpi> --mode=<colour mode> --source="Automatic Document Feeder(left aligned)" --AutoDeskew=yes --AutoDocumentSize=yes`
+- Duplex: same, with `-b` in the sheet's own folder and source `"Automatic Document Feeder(left aligned,Duplex)"`; the produced `out*.png` files are renamed to `page_<NNN>_A.png` / `page_<NNN>_B.png`, and **the renamed paths are the ones returned** (the Go version returned the stale `out*.png` paths — do not repeat that bug).
+- Resolution: config `scan.resolution`, default **300** dpi. Colour mode: 24-bit colour (exact option name per `scanimage -A`, ticket 12).
+- Pages are written under `<images folder>/scan_<YYYYMMDD_HHMMSS>/`; page files sort into scan order.
+- **Device re-resolution:** USB device names embed bus/device numbers (e.g. `brother5:bus2;dev2`) and change when the scanner is replugged. When a scan fails with `open of device`, re-list scanners and match by saved title (narrowed by driver prefix if several match); on a unique match, retry once and save the new device name to the config. Otherwise report the error, suggesting `--select`.
+
+## 6. Enhancement — V2 baseline
+
+### 6.1 Intent
+Make the paper white and the ink crisp and vivid, **while keeping every printed element**: coloured column backgrounds, security patterns (guilloche), form borders, logos, stamps, signatures, handwriting.
+
+### 6.2 Algorithm (per page, 8-bit RGB, full resolution)
+Let W×H be the page size.
+
+1. **Paper estimate (background):**
+   1. Downscale to 4 % (`INTER_AREA`).
+   2. Grey-level **dilation** (per channel max) with an elliptical (disk) kernel of radius 20 px at that scale (41×41).
+   3. Gaussian blur, σ = 8 px at that scale.
+   4. Upscale back to exactly W×H (bilinear or bicubic).
+   Dilation at large scale picks the brightest nearby value, so it follows only broad shading and tint, not printed areas.
+2. **Flatten:** per channel, `out = clamp(255 · src / max(bg, 1))`.
+3. **Levels:** per channel, black point 10 %, white point 92 %: `out = clamp(255 · (v − 25.5) / (234.6 − 25.5))`.
+4. **Saturation:** ×1.35 in HSL (OpenCV HLS) saturation, hue and lightness unchanged.
+5. **Unsharp mask:** Gaussian σ = 1.0, amount 0.6, threshold 0.02 (≈ 5/255 difference); only pixels whose difference exceeds the threshold are sharpened.
+6. Output stays 8-bit RGB, same size.
+
+All constants live in one struct with these defaults; they are not exposed in the config until a ticket says so.
+
+### 6.3 Known limitations (accepted for now)
+- A fold that crosses a large coloured area stays visible as a darker band (seen on a table row of document D).
+- Very faint pencil may lighten. No document so far lost content.
+
+### 6.4 Reference recipe (ImageMagick 7, for tests only)
+This is the exact recipe that produced the approved V2 outputs:
+
+```sh
+magick raw.png -resize 4% -morphology Dilate Disk:20 -blur 0x8 -resize WxH! bg.png
+magick raw.png bg.png -compose Divide_Src -composite \
+  -level 10%,92% -modulate 100,135 -unsharp 0x1+0.6+0.02 v2.png
+```
+
+The Rust implementation is accepted when its output matches this reference on the fixture set (§10) at **SSIM ≥ 0.98 and PSNR ≥ 35 dB per page**, and a side-by-side visual check shows no lost content.
+
+## 7. Auto-rotation
+
+- Every page is rotated to upright: one of 0°, 90°, 180°, 270°, applied with an exact (lossless) 90°-step rotation.
+- Detection runs on the raw scan; rotation is applied before enhancement.
+- **Step 1, axis (0/180 vs 90/270), classic CV:** text lines and form rules are mostly horizontal when upright. Use the dominant line orientation (e.g. horizontal vs vertical projection-profile variance on a binarized, downscaled page, or Hough line angle histogram).
+- **Step 2, up vs down (0 vs 180):** a local orientation classifier run through OpenCV `dnn` (ONNX, shipped with the binary or installed next to it). Classic heuristics (ascender/descender asymmetry) may be tried first in ticket 07, but documents mix French and Arabic print and handwriting, so they are not trusted alone.
+- **Confidence rule:** if the detector is not confident, leave the page as scanned and log it. A wrong rotation is worse than none.
+- Fully local, no network (D4).
+- Fixture expectations: document C → 180°; document G → 90° (direction confirmed on the fixture); document A, document D, handwritten notebook page → 0°.
+
+## 8. PDF
+
+- One page per scanned image, in scan order (sheet number, then side A before B).
+- Images embedded **lossless**: 8-bit RGB, Flate-compressed (PNG predictors allowed). No re-sampling.
+- Page size from pixel size and dpi: `width_pt = W / dpi · 72`.
+- Written natively in Rust (e.g. `pdf-writer` + `flate2`/`miniz_oxide`); no `img2pdf` dependency.
+- Metadata: Producer "ScanExpress", CreationDate = scan time. Nothing else.
+
+## 9. Output placement
+
+- File name: `scan_<YYYYMMDD_HHMMSS>.pdf` (scan start time).
+- Destination: the save folder. **Never overwrite**: if the name exists, append `_2`, `_3`, … before `.pdf`.
+- Move with rename, falling back to copy + delete across filesystems.
+- The page folder is deleted only after the PDF is safely in place. On any failure, keep it and say where it is.
+
+## 10. Test fixtures
+
+Real scans of personal documents. **They must never be committed** (public repo).
+- Location: `fixtures/private/` (git-ignored), or the folder in `SCANEXPRESS_FIXTURES`.
+- Per fixture: `raw.png` (extracted from the scanner PDF), `v2_ref.png` (§6.4 recipe), `expected.toml` (rotation, notes).
+- Current set: document A, document G, document C, document D, handwritten notebook page (only the phone-processed image exists; use for rotation only).
+- Tests that need fixtures skip cleanly when the folder is absent (CI).
+
+## 11. Future candidates (not scheduled)
+
+- Paper estimate from paper pixels only (mask ink/print, inpaint) to remove folds across coloured areas.
+- Crease detection and fading.
+- Edge-preserving denoise; local contrast for faint ink (CLAHE on L).
+- Blank-page removal for duplex backs.
+- Cropping tractor-feed perforation strips.
+
+## 12. Configuration
+
+`~/.config/scanexpress/config.yaml` (XDG), compatible with existing files:
+
+```yaml
+scanner:
+  device: brother5:bus2;dev2
+  title: Brother DS-740D USB scanner
+save:
+  folder: /home/user/Documents/Inbox
+images:
+  folder: /var/tmp/scanexpress   # optional, default ~/.cache/scanexpress
+scan:
+  resolution: 300               # optional, new
+```
+
+- Unknown keys (e.g. the old `llm.*`) are ignored and preserved on save.
+- Default values are not written back.
+
+## 13. Logging
+
+- File log at `~/.local/state/scanexpress/scanexpress.log` (the TUI owns the terminal).
+- Log per page: scan command and duration, detected rotation and confidence, enhancement duration, output size. Log every error with its context.
+
+## 14. Build and release
+
+- Rust stable, pinned in `mise.toml`. Linux only.
+- OpenCV is linked dynamically; README lists the system packages (`libopencv-dev`, `clang`/`libclang` for the bindings).
+- **One release target only: `x86_64-unknown-linux-gnu` (Linux x64, glibc).** No ARM of any kind, no musl.
+  - Why glibc over musl: OpenCV is a large C++ library, and the binary links it dynamically from the system packages. Distribution OpenCV packages are built against glibc; a musl build would need OpenCV and its C++ runtime built from source and linked statically, for no gain on the machines this runs on.
+- `cargo fmt --check`, `cargo clippy -D warnings` and `cargo test` gate every change.
