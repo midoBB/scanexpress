@@ -1,6 +1,8 @@
 // Used by the UI from ticket 10 on.
 #[cfg_attr(not(test), expect(dead_code))]
 mod config;
+// Used by the UI from ticket 10 on.
+#[cfg_attr(not(test), expect(dead_code))]
 mod enhance;
 mod log;
 mod output;

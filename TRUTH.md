@@ -75,7 +75,7 @@ Let W×H be the page size.
    Dilation at large scale picks the brightest nearby value, so it follows only broad shading and tint, not printed areas.
 2. **Flatten:** per channel, `out = clamp(255 · src / max(bg, 1))`.
 3. **Levels:** per channel, black point 10 %, white point 92 %: `out = clamp(255 · (v − 25.5) / (234.6 − 25.5))`.
-4. **Saturation:** ×1.35 in HSL (OpenCV HLS) saturation, hue and lightness unchanged.
+4. **Saturation:** ×1.35 in HSL (OpenCV HLS) saturation, hue and lightness unchanged. Saturation is not capped at 1 (the reference recipe does not cap it); only the resulting channels are clipped.
 5. **Unsharp mask:** Gaussian σ = 1.0, amount 0.6, threshold 0.02 (≈ 5/255 difference); only pixels whose difference exceeds the threshold are sharpened.
 6. Output stays 8-bit RGB, same size.
 

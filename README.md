@@ -42,6 +42,15 @@ make test
 make install  # replaces an installed Go binary
 ```
 
+The enhancement is checked against ImageMagick 7 output on private scans, which
+are never committed. To make a fixture from a scanner PDF (needs `pdfimages` and
+`magick`), then compare, with side-by-side images written to the temp folder:
+
+```bash
+scripts/make-fixture.sh scan.pdf doc-c   # into fixtures/private/doc-c/
+cargo test --release reference -- --nocapture
+```
+
 ## Installation
 
 ### From Source
