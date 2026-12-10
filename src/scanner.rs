@@ -1,11 +1,15 @@
 //! Scanner discovery and page acquisition (TRUTH.md §5).
 
-use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::Instant;
+use std::{env, fs, io};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::config::Config;
 
 /// A scanner as `scanimage -L` reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +20,179 @@ pub struct Scanner {
     pub title: String,
 }
 
+/// Whether one or both sides of a sheet are scanned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sides {
+    Simplex,
+    Duplex,
+}
+
+/// Runs a command to its end. Tests stand in for `scanimage` here.
+type Run<'a> = dyn FnMut(&mut Command) -> io::Result<Output> + 'a;
+
+/// 24-bit colour as the `brother5` driver names it.
+const COLOUR_MODE: &str = "24bit Color";
+
+/// Scans one sheet into `folder` and returns its page files in side order:
+/// `page_NNN.png`, or `page_NNN_A.png` and `page_NNN_B.png`.
+///
+/// If the configured device cannot be opened, the scanner is looked up again,
+/// the sheet is retried once, and a new device name is saved to
+/// `config_path`.
+pub fn scan_sheet(
+    config: &mut Config,
+    config_path: &Path,
+    folder: &Path,
+    sheet: u32,
+    sides: Sides,
+) -> Result<Vec<PathBuf>> {
+    scan_sheet_with(
+        &mut Command::output,
+        config,
+        config_path,
+        folder,
+        sheet,
+        sides,
+    )
+}
+
+fn scan_sheet_with(
+    run: &mut Run,
+    config: &mut Config,
+    config_path: &Path,
+    folder: &Path,
+    sheet: u32,
+    sides: Sides,
+) -> Result<Vec<PathBuf>> {
+    let device = config
+        .scanner_device()
+        .context("no scanner is configured; run with --select to choose one")?
+        .to_owned();
+    let dpi = config.resolution();
+    let error = match acquire(run, &device, dpi, folder, sheet, sides) {
+        Err(e) if e.to_string().contains("open of device") => e,
+        done => return done,
+    };
+    tracing::warn!("{error:#}; looking for the scanner again");
+
+    let title = config.scanner_title().unwrap_or_default().to_owned();
+    let found = scanimage_list(run)
+        .and_then(|listed| resolve(&listed, &device, &title))
+        .map_err(|e| {
+            let hint = "run with --select to choose a scanner";
+            anyhow!("{error:#}\n{e:#}\n{hint}")
+        })?;
+    if found.device != device {
+        config.set_scanner(&found.device, &found.title);
+        // The scan can still go ahead with a name that could not be saved.
+        if let Err(e) = config.save(config_path) {
+            tracing::error!("{e:#}");
+        }
+    }
+    acquire(run, &found.device, dpi, folder, sheet, sides)
+        .context("retry failed; run with --select to choose a scanner")
+}
+
+/// One attempt at scanning a sheet with `device`.
+fn acquire(
+    run: &mut Run,
+    device: &str,
+    dpi: u32,
+    folder: &Path,
+    sheet: u32,
+    sides: Sides,
+) -> Result<Vec<PathBuf>> {
+    let name = format!("page_{sheet:03}");
+    // A batch is written to a folder of its own, emptied first, so that only
+    // the files of this attempt can be taken for its pages.
+    let (work, output) = match sides {
+        Sides::Simplex => (folder.to_owned(), Some(folder.join(format!("{name}.png")))),
+        Sides::Duplex => (folder.join(format!("sheet_{sheet:03}")), None),
+    };
+    if sides == Sides::Duplex {
+        match fs::remove_dir_all(&work) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(e).context(format!("cannot empty {}", work.display()));
+            }
+            _ => {}
+        }
+    }
+    fs::create_dir_all(&work).with_context(|| format!("cannot create {}", work.display()))?;
+
+    let mut command = Command::new("scanimage");
+    command.args(scan_args(device, dpi, COLOUR_MODE, output.as_deref()));
+    if sides == Sides::Duplex {
+        command.current_dir(&work);
+    }
+    let started = Instant::now();
+    let result = run(&mut command).context("cannot run scanimage")?;
+    tracing::info!(?command, elapsed = ?started.elapsed(), status = %result.status, "scan");
+
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    let stderr = stderr.trim();
+    if !result.status.success() {
+        bail!(
+            "scanning sheet {sheet} failed ({}): {stderr}",
+            result.status
+        );
+    }
+    let pages = match output {
+        Some(page) => Some(page).filter(|p| p.is_file()).into_iter().collect(),
+        None => rename_batch(&work, folder, &name)?,
+    };
+    if pages.is_empty() {
+        bail!("scanning sheet {sheet} produced no page: {stderr}");
+    }
+    Ok(pages)
+}
+
+/// Moves the `out1.png` (front) and `out2.png` (back) of a batch in `work` to
+/// `<name>_A.png` and `<name>_B.png` in `folder`, and returns the new paths.
+/// A side the scanner left out is skipped.
+fn rename_batch(work: &Path, folder: &Path, name: &str) -> Result<Vec<PathBuf>> {
+    let mut pages = Vec::new();
+    for (out, side) in [("out1.png", 'A'), ("out2.png", 'B')] {
+        let from = work.join(out);
+        if !from.is_file() {
+            continue;
+        }
+        let page = folder.join(format!("{name}_{side}.png"));
+        fs::rename(&from, &page).with_context(|| format!("cannot rename {}", from.display()))?;
+        pages.push(page);
+    }
+    // Fails, and so keeps the folder, if the batch held anything else.
+    let _ = fs::remove_dir(work);
+    Ok(pages)
+}
+
+/// The `scanimage` arguments for one sheet. With an `output` file only the
+/// front is scanned; without one, both sides are scanned as a batch into the
+/// working folder.
+fn scan_args(device: &str, dpi: u32, mode: &str, output: Option<&Path>) -> Vec<OsString> {
+    let target = match output {
+        Some(file) => {
+            let mut arg = OsString::from("--output-file=");
+            arg.push(file);
+            arg
+        }
+        None => "-b".into(),
+    };
+    let source = match output {
+        Some(_) => "Automatic Document Feeder(left aligned)",
+        None => "Automatic Document Feeder(left aligned,Duplex)",
+    };
+    vec![
+        format!("--device-name={device}").into(),
+        "--format=png".into(),
+        target,
+        format!("--resolution={dpi}").into(),
+        format!("--mode={mode}").into(),
+        format!("--source={source}").into(),
+        "--AutoDeskew=yes".into(),
+        "--AutoDocumentSize=yes".into(),
+    ]
+}
+
 /// Fails with a clear message when `scanimage` cannot be run.
 pub fn check_scanimage() -> Result<()> {
     check_on_path(env::var_os("PATH").as_deref())
@@ -23,7 +200,7 @@ pub fn check_scanimage() -> Result<()> {
 
 /// The attached scanners; finding none is an error.
 pub fn list_scanners() -> Result<Vec<Scanner>> {
-    let listed = scanimage_list()?;
+    let listed = scanimage_list(&mut Command::output)?;
     if listed.is_empty() {
         bail!("no scanners found; check that the scanner is plugged in and turned on");
     }
@@ -32,14 +209,15 @@ pub fn list_scanners() -> Result<Vec<Scanner>> {
 
 /// Finds the saved scanner among those attached now.
 pub fn resolve_device(saved_device: &str, saved_title: &str) -> Result<Scanner> {
-    resolve(&scanimage_list()?, saved_device, saved_title)
+    resolve(
+        &scanimage_list(&mut Command::output)?,
+        saved_device,
+        saved_title,
+    )
 }
 
-fn scanimage_list() -> Result<Vec<Scanner>> {
-    let output = Command::new("scanimage")
-        .arg("-L")
-        .output()
-        .context("cannot run scanimage -L")?;
+fn scanimage_list(run: &mut Run) -> Result<Vec<Scanner>> {
+    let output = run(Command::new("scanimage").arg("-L")).context("cannot run scanimage -L")?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         bail!("scanimage -L failed ({}): {}", output.status, stderr.trim());
@@ -111,7 +289,7 @@ fn check_on_path(path: Option<&OsStr>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::{self, Permissions};
+    use std::fs::Permissions;
     use tempfile::TempDir;
 
     fn scanner(device: &str, title: &str) -> Scanner {
@@ -119,6 +297,41 @@ mod tests {
             device: device.to_owned(),
             title: title.to_owned(),
         }
+    }
+
+    #[test]
+    fn simplex_arguments_name_the_output_file() {
+        let output = Path::new("/tmp/scan/page_001.png");
+        assert_eq!(
+            scan_args("brother5:bus2;dev2", 300, "24bit Color", Some(output)),
+            [
+                "--device-name=brother5:bus2;dev2",
+                "--format=png",
+                "--output-file=/tmp/scan/page_001.png",
+                "--resolution=300",
+                "--mode=24bit Color",
+                "--source=Automatic Document Feeder(left aligned)",
+                "--AutoDeskew=yes",
+                "--AutoDocumentSize=yes",
+            ]
+        );
+    }
+
+    #[test]
+    fn duplex_arguments_scan_a_batch_from_both_sides() {
+        assert_eq!(
+            scan_args("brother5:bus2;dev2", 600, "True Gray", None),
+            [
+                "--device-name=brother5:bus2;dev2",
+                "--format=png",
+                "-b",
+                "--resolution=600",
+                "--mode=True Gray",
+                "--source=Automatic Document Feeder(left aligned,Duplex)",
+                "--AutoDeskew=yes",
+                "--AutoDocumentSize=yes",
+            ]
+        );
     }
 
     #[test]
@@ -214,6 +427,260 @@ which came with this software (README, FAQ, manpages).
     fn a_blank_saved_title_matches_nothing() {
         let listed = [scanner("test:1", "")];
         assert!(resolve(&listed, "test:0", "").is_err());
+    }
+
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    /// What a finished `scanimage` leaves behind.
+    fn exited(code: i32, stdout: &str, stderr: &str) -> io::Result<Output> {
+        Ok(Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        })
+    }
+
+    /// A config for the DS-740D, saved in a temp folder that also takes the
+    /// scans.
+    fn configured() -> (TempDir, Config, PathBuf) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut config = Config::load(&path).unwrap();
+        config.set_scanner("brother5:bus1;dev4", DS740D);
+        config.save(&path).unwrap();
+        (dir, config, path)
+    }
+
+    fn output_file(command: &Command) -> Option<PathBuf> {
+        command
+            .get_args()
+            .find_map(|a| a.to_str()?.strip_prefix("--output-file="))
+            .map(PathBuf::from)
+    }
+
+    /// Writes the files a batch scan would, each holding its own name.
+    fn write_batch(command: &Command, names: &[&str]) {
+        let folder = command.get_current_dir().expect("batch without a folder");
+        for name in names {
+            fs::write(folder.join(name), name).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_simplex_sheet_is_written_as_one_numbered_page() {
+        let (dir, mut config, config_path) = configured();
+        let folder = dir.path().join("scan_20261210_162652");
+        let mut run = |command: &mut Command| {
+            fs::write(output_file(command).unwrap(), "front").unwrap();
+            exited(0, "", "")
+        };
+
+        let pages = scan_sheet_with(
+            &mut run,
+            &mut config,
+            &config_path,
+            &folder,
+            7,
+            Sides::Simplex,
+        )
+        .unwrap();
+
+        assert_eq!(pages, [folder.join("page_007.png")]);
+        assert!(pages[0].is_file());
+    }
+
+    #[test]
+    fn a_duplex_sheet_returns_the_renamed_pages() {
+        let (dir, mut config, config_path) = configured();
+        let folder = dir.path().join("scan");
+        let mut run = |command: &mut Command| {
+            write_batch(command, &["out1.png", "out2.png"]);
+            exited(0, "", "")
+        };
+
+        let pages = scan_sheet_with(
+            &mut run,
+            &mut config,
+            &config_path,
+            &folder,
+            2,
+            Sides::Duplex,
+        )
+        .unwrap();
+
+        assert_eq!(
+            pages,
+            [folder.join("page_002_A.png"), folder.join("page_002_B.png")]
+        );
+        assert_eq!(fs::read_to_string(&pages[0]).unwrap(), "out1.png");
+        assert_eq!(fs::read_to_string(&pages[1]).unwrap(), "out2.png");
+        // Nothing but the pages is left.
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn files_left_by_an_earlier_attempt_are_not_taken_for_pages() {
+        let (dir, mut config, config_path) = configured();
+        let folder = dir.path().join("scan");
+        fs::create_dir_all(folder.join("sheet_001")).unwrap();
+        fs::write(folder.join("sheet_001/out2.png"), "stale").unwrap();
+        let mut run = |command: &mut Command| {
+            write_batch(command, &["out1.png"]);
+            exited(0, "", "")
+        };
+
+        let pages = scan_sheet_with(
+            &mut run,
+            &mut config,
+            &config_path,
+            &folder,
+            1,
+            Sides::Duplex,
+        )
+        .unwrap();
+
+        assert_eq!(pages, [folder.join("page_001_A.png")]);
+    }
+
+    #[test]
+    fn a_scan_that_produces_no_file_is_an_error() {
+        let (dir, mut config, config_path) = configured();
+        for sides in [Sides::Simplex, Sides::Duplex] {
+            let mut run = |_: &mut Command| exited(0, "", "odd driver message");
+            let error = scan_sheet_with(&mut run, &mut config, &config_path, dir.path(), 1, sides)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("odd driver message"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_failed_scan_reports_what_the_scanner_said_without_retrying() {
+        let (dir, mut config, config_path) = configured();
+        let mut runs = 0;
+        let mut run = |_: &mut Command| {
+            runs += 1;
+            exited(7, "", "scanimage: sane_start: Document feeder jammed\n")
+        };
+
+        let error = scan_sheet_with(
+            &mut run,
+            &mut config,
+            &config_path,
+            dir.path(),
+            1,
+            Sides::Simplex,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("Document feeder jammed"), "{error}");
+        assert_eq!(runs, 1);
+    }
+
+    const CANNOT_OPEN: &str =
+        "scanimage: open of device brother5:bus1;dev4 failed: Invalid argument\n";
+
+    fn device_arg(command: &Command) -> Option<String> {
+        command
+            .get_args()
+            .find_map(|a| a.to_str()?.strip_prefix("--device-name="))
+            .map(str::to_owned)
+    }
+
+    /// A `scanimage` that lists `listed` and can only open `attached`. Records
+    /// the device of every scan it is asked for.
+    fn replugged<'a>(
+        listed: &'a str,
+        attached: &'a str,
+        tried: &'a mut Vec<String>,
+    ) -> impl FnMut(&mut Command) -> io::Result<Output> + 'a {
+        move |command| {
+            let Some(device) = device_arg(command) else {
+                return exited(0, listed, "");
+            };
+            tried.push(device.clone());
+            if device != attached {
+                return exited(1, "", CANNOT_OPEN);
+            }
+            fs::write(output_file(command).unwrap(), "front").unwrap();
+            exited(0, "", "")
+        }
+    }
+
+    #[test]
+    fn a_replugged_scanner_is_found_again_and_saved() {
+        let (dir, mut config, config_path) = configured();
+        let listed = format!("device `brother5:bus2;dev2' is a {DS740D}\n");
+        let mut tried = Vec::new();
+        let mut run = replugged(&listed, "brother5:bus2;dev2", &mut tried);
+
+        let pages = scan_sheet_with(
+            &mut run,
+            &mut config,
+            &config_path,
+            dir.path(),
+            1,
+            Sides::Simplex,
+        )
+        .unwrap();
+        drop(run);
+
+        assert_eq!(pages, [dir.path().join("page_001.png")]);
+        assert_eq!(tried, ["brother5:bus1;dev4", "brother5:bus2;dev2"]);
+        assert_eq!(config.scanner_device(), Some("brother5:bus2;dev2"));
+        let saved = Config::load(&config_path).unwrap();
+        assert_eq!(saved.scanner_device(), Some("brother5:bus2;dev2"));
+    }
+
+    #[test]
+    fn a_scanner_that_cannot_be_found_again_is_reported_with_both_errors() {
+        let (dir, mut config, config_path) = configured();
+        let mut tried = Vec::new();
+        let mut run = replugged("", "", &mut tried);
+
+        let error = scan_sheet_with(
+            &mut run,
+            &mut config,
+            &config_path,
+            dir.path(),
+            1,
+            Sides::Simplex,
+        )
+        .unwrap_err();
+        drop(run);
+
+        let error = format!("{error:#}");
+        assert!(error.contains("open of device"), "{error}");
+        assert!(error.contains("was not found"), "{error}");
+        assert!(error.contains("--select"), "{error}");
+        assert_eq!(tried.len(), 1);
+        assert_eq!(config.scanner_device(), Some("brother5:bus1;dev4"));
+    }
+
+    #[test]
+    fn a_device_that_still_cannot_be_opened_is_retried_only_once() {
+        let (dir, mut config, config_path) = configured();
+        let listed = format!("device `brother5:bus1;dev4' is a {DS740D}\n");
+        let mut tried = Vec::new();
+        let mut run = replugged(&listed, "", &mut tried);
+
+        let error = scan_sheet_with(
+            &mut run,
+            &mut config,
+            &config_path,
+            dir.path(),
+            1,
+            Sides::Simplex,
+        )
+        .unwrap_err();
+        drop(run);
+
+        let error = format!("{error:#}");
+        assert!(error.contains("open of device"), "{error}");
+        assert!(error.contains("--select"), "{error}");
+        assert_eq!(tried.len(), 2);
     }
 
     /// A PATH of one folder holding a `scanimage` file with the given mode.
