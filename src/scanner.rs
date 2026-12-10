@@ -70,7 +70,7 @@ fn scan_sheet_with(
         .to_owned();
     let dpi = config.resolution();
     let error = match acquire(run, &device, dpi, folder, sheet, sides) {
-        Err(e) if e.to_string().contains("open of device") => e,
+        Err(e) if is_open_failure(&e) => e,
         other => return other,
     };
     tracing::warn!("{error:#}; looking for the scanner again");
@@ -90,12 +90,17 @@ fn scan_sheet_with(
         }
     }
     acquire(run, &found.device, dpi, folder, sheet, sides).map_err(|e| {
-        if e.to_string().contains("open of device") {
+        if is_open_failure(&e) {
             anyhow!("{e:#}\nrun with --select to choose a scanner")
         } else {
             e
         }
     })
+}
+
+/// Whether `scanimage` failed because it could not open the device.
+fn is_open_failure(error: &anyhow::Error) -> bool {
+    error.to_string().contains("open of device")
 }
 
 /// One attempt at scanning a sheet with `device`.
@@ -130,7 +135,8 @@ fn acquire(
         command.current_dir(&work);
     }
     let started = Instant::now();
-    let result = run(&mut command).context("cannot run scanimage")?;
+    let result = run(&mut command)
+        .with_context(|| format!("scanning sheet {sheet}: cannot run {command:?}"))?;
     tracing::info!(?command, elapsed = ?started.elapsed(), status = %result.status, "scan");
 
     let stderr = String::from_utf8_lossy(&result.stderr);
@@ -151,6 +157,9 @@ fn acquire(
     Ok(pages)
 }
 
+/// The files of a one-sheet batch and the side each one holds.
+const BATCH: [(&str, char); 2] = [("out1.png", 'A'), ("out2.png", 'B')];
+
 /// Moves the `out1.png` (front) and `out2.png` (back) of a batch in `work` to
 /// `<name>_A.png` and `<name>_B.png` in `folder`, and returns the new paths.
 /// A side the scanner left out is skipped. Any other file means the batch ran
@@ -158,7 +167,7 @@ fn acquire(
 fn rename_batch(work: &Path, folder: &Path, name: &str) -> Result<Vec<PathBuf>> {
     for entry in fs::read_dir(work).with_context(|| format!("cannot read {}", work.display()))? {
         let file = entry?.file_name();
-        if file != "out1.png" && file != "out2.png" {
+        if !BATCH.iter().any(|(out, _)| file == *out) {
             bail!(
                 "more than one sheet was scanned; feed one sheet at a time (files kept in {})",
                 work.display()
@@ -166,7 +175,7 @@ fn rename_batch(work: &Path, folder: &Path, name: &str) -> Result<Vec<PathBuf>> 
         }
     }
     let mut pages = Vec::new();
-    for (out, side) in [("out1.png", 'A'), ("out2.png", 'B')] {
+    for (out, side) in BATCH {
         let from = work.join(out);
         if !from.is_file() {
             continue;
@@ -315,6 +324,8 @@ fn check_on_path(path: Option<&OsStr>) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs::Permissions;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
     use tempfile::TempDir;
 
     fn scanner(device: &str, title: &str) -> Scanner {
@@ -324,7 +335,8 @@ mod tests {
         }
     }
 
-    /// Run by hand with the scanner attached and two sheets in the feeder:
+    /// Run by hand with the scanner attached and three sheets in the feeder;
+    /// the third must be left there:
     /// `cargo test real_scanner -- --ignored --nocapture`
     #[test]
     #[ignore = "needs a scanner"]
@@ -339,6 +351,11 @@ mod tests {
         for (sheet, sides) in [(1, Sides::Simplex), (2, Sides::Duplex)] {
             let pages = scan_sheet(&mut config, &config_path, &folder, sheet, sides).unwrap();
             println!("{sides:?}: {pages:?}");
+            let expected = match sides {
+                Sides::Simplex => 1,
+                Sides::Duplex => 2,
+            };
+            assert_eq!(pages.len(), expected);
             assert!(pages.iter().all(|page| page.is_file()));
         }
     }
@@ -473,9 +490,6 @@ which came with this software (README, FAQ, manpages).
         let listed = [scanner("test:1", "")];
         assert!(resolve(&listed, "test:0", "").is_err());
     }
-
-    use std::os::unix::process::ExitStatusExt;
-    use std::process::ExitStatus;
 
     /// What a finished `scanimage` leaves behind.
     fn exited(code: i32, stdout: &str, stderr: &str) -> io::Result<Output> {
@@ -625,6 +639,29 @@ which came with this software (README, FAQ, manpages).
                 .to_string();
             assert!(error.contains("odd driver message"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_scanimage_that_cannot_start_is_reported_with_the_sheet_and_command() {
+        let (dir, mut config, config_path) = configured();
+        let mut run = |_: &mut Command| Err(io::Error::from(io::ErrorKind::NotFound));
+
+        let error = scan_sheet_with(
+            &mut run,
+            &mut config,
+            &config_path,
+            dir.path(),
+            3,
+            Sides::Simplex,
+        )
+        .unwrap_err();
+
+        let error = format!("{error:#}");
+        assert!(error.contains("sheet 3"), "{error}");
+        assert!(
+            error.contains("--device-name=brother5:bus1;dev4"),
+            "{error}"
+        );
     }
 
     #[test]
