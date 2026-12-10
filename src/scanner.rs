@@ -23,7 +23,7 @@ pub fn check_scanimage() -> Result<()> {
 
 /// The attached scanners; finding none is an error.
 pub fn list_scanners() -> Result<Vec<Scanner>> {
-    let listed = run_list()?;
+    let listed = scanimage_list()?;
     if listed.is_empty() {
         bail!("no scanners found; check that the scanner is plugged in and turned on");
     }
@@ -32,10 +32,10 @@ pub fn list_scanners() -> Result<Vec<Scanner>> {
 
 /// Finds the saved scanner among those attached now.
 pub fn resolve_device(saved_device: &str, saved_title: &str) -> Result<Scanner> {
-    resolve(&run_list()?, saved_device, saved_title)
+    resolve(&scanimage_list()?, saved_device, saved_title)
 }
 
-fn run_list() -> Result<Vec<Scanner>> {
+fn scanimage_list() -> Result<Vec<Scanner>> {
     let output = Command::new("scanimage")
         .arg("-L")
         .output()
