@@ -11,7 +11,7 @@ DIST_DIR=dist
 help:
 	@echo "Available commands:"
 	@echo "  make help        Show this help message"
-	@echo "  make run         Run the application"
+	@echo "  make run         Run the old Go application"
 	@echo "  make build       Build the Rust release binary"
 	@echo "  make test        Run the Rust tests"
 	@echo "  make go-build    Build the old Go binary"
@@ -46,11 +46,11 @@ go-build:
 	@CGO_ENABLED=0 go build -ldflags='-w -s' -o $(DIST_DIR)/$(BINARY_NAME) main.go
 	@echo "Binary built: $(DIST_DIR)/$(BINARY_NAME)"
 
-# Clean the build directory
+# Clean the build directories
 clean:
 	@echo "Cleaning build directory..."
 	@rm -rf $(DIST_DIR)
-	@cargo clean
+	@if command -v cargo >/dev/null; then cargo clean; fi
 	@echo "Build directory cleaned."
 
 # Install the Rust binary
