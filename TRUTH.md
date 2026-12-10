@@ -21,7 +21,7 @@ ScanExpress drives a sheet-fed document scanner from the terminal and produces *
 | D3 | The **V2 enhancement** (§6) is the baseline and the only enhancement mode. | The "strong" variant is rejected: it erased coloured backgrounds, form borders and stamps (document D, document G). |
 | D4 | **AI file naming is dropped.** No Gemini, no glossary, no API keys, no network access of any kind. | `--no-ai`, `llm.*` config keys and `glossary.md` are gone. |
 | D5 | Every page is **auto-rotated upright** using CV (§7). | Covers 90°, 180° and 270°. Seen in practice: 90° (document G), 180° (document C). |
-| D6 | **Lossless end to end.** Pages are 8-bit RGB, kept lossless from scanner to PDF. No JPEG anywhere, no downscaling, no bit-depth reduction. | PDF images use Flate (lossless) compression. One exception, outside our control: the DS-740D itself sends colour pages as JPEG (§5), so "lossless" holds from the driver's output onward. |
+| D6 | **Lossless end to end.** Pages are 8-bit RGB, kept lossless from scanner to PDF. No JPEG anywhere, no downscaling, no bit-depth reduction. | PDF images use Flate (lossless) compression. One exception, outside our control: the DS-740D itself sends colour pages as JPEG (§5.1), so "lossless" holds from the driver's output onward. |
 | D7 | Scanning goes through the SANE `scanimage` CLI. | Proven with the Brother DS-740D (`brother5` backend). |
 | D8 | No OCR, no text layer. | ocrmypdf gave poor results on these documents. |
 
@@ -149,7 +149,7 @@ The Rust implementation is accepted when its output matches this reference on th
 
 Real scans of personal documents. **They must never be committed** (public repo).
 - Location: `fixtures/private/` (git-ignored), or the folder in `SCANEXPRESS_FIXTURES`.
-- Per fixture: `raw.png` (extracted from the scanner PDF), `v2_ref.png` (§6.4 recipe), `expected.toml` (rotation, notes).
+- Per fixture: `raw.png` (a 300 dpi scan, extracted from the scanner PDF), `v2_ref.png` (§6.4 recipe), `expected.toml` (rotation, notes).
 - Current set: document A, document G, document C, document D, handwritten notebook page (only the phone-processed image exists; use for rotation only).
 - Tests that need fixtures skip cleanly when the folder is absent (CI).
 

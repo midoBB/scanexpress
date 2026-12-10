@@ -366,13 +366,13 @@ mod tests {
     fn simplex_arguments_name_the_output_file() {
         let output = Path::new("/tmp/scan/page_001.png");
         assert_eq!(
-            scan_args("brother5:bus2;dev2", 300, "24bit Color", Some(output)),
+            scan_args("brother5:bus2;dev2", 300, "24bit Color[Fast]", Some(output)),
             [
                 "--device-name=brother5:bus2;dev2",
                 "--format=png",
                 "--output-file=/tmp/scan/page_001.png",
                 "--resolution=300",
-                "--mode=24bit Color",
+                "--mode=24bit Color[Fast]",
                 "--source=Automatic Document Feeder(left aligned)",
                 "--AutoDeskew=yes",
                 "--AutoDocumentSize=yes",

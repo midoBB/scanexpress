@@ -8,14 +8,13 @@ use opencv::{
     prelude::*,
 };
 
-/// The resolution the paper estimate's scale is given for.
-const BASE_DPI: f64 = 300.0;
-
 /// The constants of TRUTH.md §6.2. Intensities are fractions of full scale.
 #[derive(Debug, Clone, Copy)]
 struct V2Params {
-    /// Size of the paper estimate relative to a page scanned at [`BASE_DPI`].
+    /// Size of the paper estimate relative to a page scanned at
+    /// `background_dpi`.
     background_scale: f64,
+    background_dpi: f64,
     /// Radius of the dilation disk, in pixels of the paper estimate.
     dilate_radius: i32,
     /// Blur of the paper estimate, in its own pixels.
@@ -35,6 +34,7 @@ impl Default for V2Params {
     fn default() -> Self {
         Self {
             background_scale: 0.04,
+            background_dpi: 300.0,
             dilate_radius: 20,
             background_sigma: 8.0,
             black_point: 0.10,
@@ -57,15 +57,12 @@ pub fn v2(src: &Mat, dpi: u32) -> opencv::Result<Mat> {
         ));
     }
     let started = Instant::now();
-    let mut params = V2Params::default();
-    // The dilation disk has to span the same stretch of paper at any
-    // resolution, or it takes the middle of a wide coloured area for paper.
-    params.background_scale *= BASE_DPI / f64::from(dpi);
+    let params = V2Params::default();
 
     // Floating point from here on, so that no step bands. Intensities are in
     // 0..1, the range OpenCV expects of a float image.
     let page = to_unit_float(src)?;
-    let paper = paper_estimate(&page, &params)?;
+    let paper = paper_estimate(&page, &params, dpi)?;
     let flat = flatten(&page, &paper)?;
     let levelled = levels(&flat, &params)?;
     let saturated = saturate(&levelled, &params)?;
@@ -90,8 +87,11 @@ fn to_unit_float(src: &Mat) -> opencv::Result<Mat> {
 
 /// The brightness of the bare paper under every pixel: it follows broad
 /// shading and tint, not what is printed.
-fn paper_estimate(page: &Mat, params: &V2Params) -> opencv::Result<Mat> {
-    let scaled = |side: i32| ((f64::from(side) * params.background_scale).round() as i32).max(1);
+fn paper_estimate(page: &Mat, params: &V2Params, dpi: u32) -> opencv::Result<Mat> {
+    // The dilation disk has to span the same stretch of paper at any
+    // resolution, or it takes the middle of a wide coloured area for paper.
+    let scale = params.background_scale * params.background_dpi / f64::from(dpi);
+    let scaled = |side: i32| ((f64::from(side) * scale).round() as i32).max(1);
     let mut small = Mat::default();
     imgproc::resize(
         page,
