@@ -42,6 +42,17 @@ make test
 make install  # replaces an installed Go binary
 ```
 
+### Running a release binary
+
+The release binary is for Ubuntu 26.04 on x86_64. It needs the OpenCV 4.10
+libraries, and `scanimage` to scan:
+
+```bash
+sudo apt install libopencv-core410 libopencv-imgproc410 libopencv-imgcodecs410 libopencv-dnn410 sane-utils
+chmod +x scanexpress-<tag>-linux-x86_64
+./scanexpress-<tag>-linux-x86_64 --version
+```
+
 The enhancement is checked against ImageMagick 7 output on private scans, which
 are never committed. To make a fixture from a scanner PDF (needs `pdfimages` and
 `magick`), then compare, with side-by-side images written to the temp folder:

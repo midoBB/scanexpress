@@ -1,0 +1,44 @@
+---
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Format, lint and test
+    runs-on: ubuntu-26.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # poppler-utils lets the PDF tests run. The tests on private scans skip
+      # themselves, as the scans are never committed.
+      - name: Install OpenCV, clang and poppler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopencv-dev clang libclang-dev poppler-utils
+
+      - name: Install the pinned Rust
+        uses: jdx/mise-action@v5
+        with:
+          install_args: rust
+
+      - name: Add rustfmt and clippy
+        run: rustup component add rustfmt clippy
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
