@@ -79,14 +79,20 @@ fn prompt(app: &App, spinner: char) -> Vec<Line<'_>> {
             }
             lines
         }
-        Screen::PageCount { input } => vec![
-            "How many sheets? (↑ or k/p more, ↓ or j/n fewer, Enter to confirm)".into(),
-            if input.is_empty() {
+        Screen::PageCount { input } => {
+            let mut lines: Vec<Line> = Vec::new();
+            if let Some(in_use) = &app.in_use {
+                lines.extend(in_use.iter().map(|l| Line::from(l.as_str())));
+                lines.push(Line::default());
+            }
+            lines.push("How many sheets? (↑ or k/p more, ↓ or j/n fewer, Enter to confirm)".into());
+            lines.push(if input.is_empty() {
                 Line::from("1".dim())
             } else {
                 Line::from(input.as_str()).bold()
-            },
-        ],
+            });
+            lines
+        }
         Screen::Sides { sheets, sides } => {
             let answer = match sides {
                 Sides::Simplex => "No",

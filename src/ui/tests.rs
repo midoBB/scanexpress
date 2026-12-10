@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
 use tempfile::TempDir;
 
 use super::*;
@@ -45,6 +47,32 @@ fn a_saved_setup_goes_straight_to_the_page_count() {
 
     assert!(effects.is_empty());
     assert_eq!(app.screen, page_count_screen());
+}
+
+/// The screen as text.
+fn shown(app: &App) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(200, 20)).unwrap();
+    terminal.draw(|frame| view::draw(frame, app, 0)).unwrap();
+    let cells = terminal.backend().buffer().content();
+    cells.iter().map(|cell| cell.symbol()).collect()
+}
+
+#[test]
+fn skipping_the_selection_shows_what_is_in_use() {
+    let (dir, config) = saved();
+    let (app, _) = App::new(&config, false, Path::new(HOME));
+
+    let screen = shown(&app);
+    for line in [
+        "Scanner: Scanner 4".to_owned(),
+        format!("Save folder: {}", dir.path().display()),
+        format!(
+            "Images folder: {}",
+            config.images_folder().unwrap().display()
+        ),
+    ] {
+        assert!(screen.contains(&line), "no {line} in {screen}");
+    }
 }
 
 #[test]

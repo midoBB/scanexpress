@@ -124,6 +124,9 @@ pub struct App {
     pub sheets: u32,
     /// In scan order.
     pub pages: Vec<Page>,
+    /// The scanner and folders in use, when the saved setup was taken without
+    /// asking.
+    pub in_use: Option<[String; 3]>,
     home: PathBuf,
     save_folder: String,
 }
@@ -132,7 +135,8 @@ impl App {
     /// Starts at the page count when the saved setup can be used, and at the
     /// scanner list when it cannot or `select` asks to choose again.
     pub fn new(config: &Config, select: bool, home: &Path) -> (Self, Vec<Effect>) {
-        let (screen, effects) = if config.is_valid() && !select {
+        let skip = config.is_valid() && !select;
+        let (screen, effects) = if skip {
             (page_count_screen(), Vec::new())
         } else {
             (Screen::Listing, vec![Effect::ListScanners])
@@ -143,6 +147,7 @@ impl App {
             sides: Sides::Simplex,
             sheets: 1,
             pages: Vec::new(),
+            in_use: skip.then(|| in_use(config)).flatten(),
             home: home.to_owned(),
             save_folder: save_folder.display().to_string(),
         };
@@ -298,6 +303,14 @@ impl App {
             page.status = status;
         }
     }
+}
+
+fn in_use(config: &Config) -> Option<[String; 3]> {
+    Some([
+        format!("Scanner: {}", config.scanner_title()?),
+        format!("Save folder: {}", config.save_folder()?.display()),
+        format!("Images folder: {}", config.images_folder().ok()?.display()),
+    ])
 }
 
 fn page_count_screen() -> Screen {
