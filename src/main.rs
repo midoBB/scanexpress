@@ -6,6 +6,8 @@ mod log;
 mod output;
 mod pdf;
 mod rotate;
+// Used by the UI from ticket 10 on.
+#[expect(dead_code)]
 mod scanner;
 mod ui;
 
