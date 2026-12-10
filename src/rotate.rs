@@ -13,7 +13,7 @@ const MODEL: &[u8] = include_bytes!("../models/doc_orientation.onnx");
 
 /// Under this confidence a page is left as scanned. The classifier tops out near
 /// 0.93, and gives at least 0.89 on every fixture in every orientation.
-pub const MIN_CONFIDENCE: f32 = 0.8;
+const MIN_CONFIDENCE: f32 = 0.8;
 
 /// The clockwise turn that brings a page upright.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +48,7 @@ pub fn detect(page: &Mat) -> opencv::Result<(Rotation, f32)> {
     } else {
         0.0
     };
-    let sure = confidence >= MIN_CONFIDENCE;
+    let sure = is_sure(confidence);
     let rotation = if sure { guess } else { Rotation::None };
     tracing::info!(
         ?rotation,
@@ -63,6 +63,11 @@ pub fn detect(page: &Mat) -> opencv::Result<(Rotation, f32)> {
         tracing::warn!("orientation unsure, page left as scanned");
     }
     Ok((rotation, confidence))
+}
+
+/// Whether [`detect`] acts on a guess of this confidence.
+pub fn is_sure(confidence: f32) -> bool {
+    confidence >= MIN_CONFIDENCE
 }
 
 /// Which way the text lines of a page run.

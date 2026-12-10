@@ -46,8 +46,8 @@ pub fn spawn(
             Ok(Ok(())) => return,
             Ok(Err(e)) => format!("{e:#}"),
             Err(_) => format!(
-                "processing the pages crashed (see the log)\nthe pages are kept in {}",
-                document.page_folder.display()
+                "processing the pages crashed (see the log)\n{}",
+                output::kept(&document.page_folder)
             ),
         };
         tracing::error!("{failure}");
@@ -63,7 +63,7 @@ fn work(
     placing: &Mutex<()>,
     report: &impl Fn(Event),
 ) -> Result<()> {
-    let kept = || format!("the pages are kept in {}", document.page_folder.display());
+    let kept = || output::kept(&document.page_folder);
     let mut pages = Vec::new();
     for job in queue {
         match job {
@@ -82,8 +82,12 @@ fn work(
                     &document.page_folder,
                     &document.save_folder,
                     &document.scanned,
-                )?;
-                report(Event::Built(Ok(placed)));
+                )
+                .map_err(|e| format!("{e:#}"))
+                .inspect_err(|reason| tracing::error!("{reason}"));
+                // Said before the lock is let go: whoever waits on it must
+                // find the outcome.
+                report(Event::Built(placed));
                 break;
             }
         }
@@ -101,7 +105,7 @@ fn process(file: &Path, index: usize, report: &impl Fn(Event)) -> Result<Mat> {
     let upright = rotate::apply(&raw, rotation)?;
     report(Event::Rotated {
         page: index,
-        turn: (confidence >= rotate::MIN_CONFIDENCE).then_some(rotation),
+        turn: rotate::is_sure(confidence).then_some(rotation),
     });
     let enhanced = enhance::v2(&upright)?;
     report(Event::Enhanced { page: index });
@@ -192,6 +196,23 @@ mod tests {
             .collect();
         assert_eq!(boxes, ["[0 0 360 504]", "[0 0 72 48]", "[0 0 48 72]"]);
         assert!(!scan.pages.exists());
+    }
+
+    #[test]
+    fn a_pdf_that_cannot_be_placed_is_the_result_of_the_build() {
+        let scan = scan();
+        scan.page("page_001.png", 200, 300);
+        fs::remove_dir(&scan.save).unwrap();
+        scan.jobs.send(Job::Build).unwrap();
+        scan.next();
+        scan.next();
+
+        let Event::Built(Err(reason)) = scan.next() else {
+            panic!("not a failed build");
+        };
+
+        assert!(reason.contains(scan.pages.to_str().unwrap()), "{reason}");
+        assert!(scan.pages.join("page_001.png").is_file());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::Duration;
 use std::{fs, mem, panic, thread};
 
@@ -14,6 +14,7 @@ use ratatui::DefaultTerminal;
 use super::pipeline::{self, Document, Job};
 use super::{App, Effect, Event, Screen, view};
 use crate::config::{self, Config};
+use crate::output;
 use crate::scanner::{self, Scanner, Sides};
 
 /// How long to wait for a key before looking for results and redrawing.
@@ -41,6 +42,9 @@ pub fn run(config: Config, config_path: PathBuf, select: bool) -> Result<()> {
 
     // A PDF on its way into the save folder gets there before the process ends.
     // The lock is never given back, so no other move can start.
+    if matches!(worker.placing.try_lock(), Err(TryLockError::WouldBlock)) {
+        println!("finishing the PDF…");
+    }
     mem::forget(
         worker
             .placing
@@ -53,14 +57,14 @@ pub fn run(config: Config, config_path: PathBuf, select: bool) -> Result<()> {
     match app.screen {
         Screen::Done(pdf) => println!("{}", pdf.display()),
         Screen::Failed(reason) => return Err(anyhow!(reason)),
-        _ => {
+        screen => {
             if let Some(document) = &worker.document {
-                // Only an empty folder can be removed this way.
-                if fs::remove_dir(&document.page_folder).is_err() {
-                    println!(
-                        "stopped; the pages are kept in {}",
-                        document.page_folder.display()
-                    );
+                // A scan still running writes into the folder after we are
+                // gone. Otherwise an empty one is of no use, and only an empty
+                // one can be removed this way.
+                let scanning = matches!(screen, Screen::Scanning { .. });
+                if scanning || fs::remove_dir(&document.page_folder).is_err() {
+                    println!("stopped; {}", output::kept(&document.page_folder));
                 }
             }
         }
@@ -119,7 +123,7 @@ fn drive(
 }
 
 /// The document being scanned.
-struct Scanning {
+struct OpenDocument {
     page_folder: PathBuf,
     jobs: Sender<Job>,
 }
@@ -130,14 +134,16 @@ struct Worker {
     config_path: PathBuf,
     events: Sender<Event>,
     placing: Arc<Mutex<()>>,
-    document: Option<Scanning>,
+    document: Option<OpenDocument>,
 }
 
 impl Worker {
     fn perform(&mut self, effect: Effect) {
         match effect {
-            Effect::ListScanners => self
-                .in_background(|| Event::Listed(scanner::list_scanners().map_err(|e| report(&e)))),
+            Effect::ListScanners => self.in_background(
+                || Event::Listed(scanner::list_scanners().map_err(|e| report(&e))),
+                "listing the scanners crashed (see the log)".into(),
+            ),
             Effect::SaveSettings { scanner, folder } => {
                 let saved = self.save_settings(&scanner, &folder);
                 self.send(Event::Saved(saved.map_err(|e| report(&e))));
@@ -159,12 +165,13 @@ impl Worker {
         let _ = self.events.send(event);
     }
 
-    /// Runs `work` on its own thread, so that the keyboard stays live.
-    fn in_background(&self, work: impl FnOnce() -> Event + Send + 'static) {
+    /// Runs `work` on its own thread, so that the keyboard stays live. `crashed`
+    /// is the failure to show if it panics.
+    fn in_background(&self, work: impl FnOnce() -> Event + Send + 'static, crashed: String) {
         let events = self.events.clone();
         thread::spawn(move || {
             let event = panic::catch_unwind(panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|_| Event::Failed("scanning crashed (see the log)".into()));
+                .unwrap_or(Event::Failed(crashed));
             // Nobody is listening once the user has quit.
             let _ = events.send(event);
         });
@@ -180,11 +187,10 @@ impl Worker {
     }
 
     /// Makes the page folder of a new document and starts its processing.
-    fn start(&self) -> Result<Scanning> {
+    fn start(&self) -> Result<OpenDocument> {
         let config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
         let scanned = ZonedDateTime::now();
-        let name = format!("scan_{}", scanned.strftime("%Y%m%d_%H%M%S"));
-        let page_folder = config.images_folder()?.join(name);
+        let page_folder = config.images_folder()?.join(output::scan_name(&scanned));
         let save_folder = config.save_folder().context("no save folder is set")?;
         fs::create_dir_all(&page_folder)
             .with_context(|| format!("cannot create {}", page_folder.display()))?;
@@ -198,7 +204,7 @@ impl Worker {
         let jobs = pipeline::spawn(document, self.placing.clone(), move |event| {
             let _ = events.send(event);
         });
-        Ok(Scanning { page_folder, jobs })
+        Ok(OpenDocument { page_folder, jobs })
     }
 
     fn scan(&self, sheet: u32, sides: Sides) {
@@ -209,14 +215,15 @@ impl Worker {
         let folder = document.page_folder.clone();
         let config = self.config.clone();
         let config_path = self.config_path.clone();
-        self.in_background(move || {
+        let crashed = format!("scanning crashed (see the log)\n{}", output::kept(&folder));
+        let work = move || {
             let mut config = config.lock().unwrap_or_else(PoisonError::into_inner);
             let pages = scanner::scan_sheet(&mut config, &config_path, &folder, sheet, sides);
-            Event::SheetScanned(pages.map_err(|e| {
-                let kept = format!("the pages are kept in {}", folder.display());
-                format!("{}\n{kept}", report(&e))
-            }))
-        });
+            Event::SheetScanned(
+                pages.map_err(|e| format!("{}\n{}", report(&e), output::kept(&folder))),
+            )
+        };
+        self.in_background(work, crashed);
     }
 
     fn hand_over(&self, job: Job) {

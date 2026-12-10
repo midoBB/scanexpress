@@ -9,6 +9,17 @@ use std::{
 use anyhow::{Context, Result};
 use jiff::ZonedDateTime;
 
+/// `scan_<YYYYMMDD_HHMMSS>` from the time the scan started: what its page
+/// folder and PDF are called.
+pub fn scan_name(scanned: &ZonedDateTime) -> String {
+    format!("scan_{}", scanned.strftime("%Y%m%d_%H%M%S"))
+}
+
+/// What a failed scan says about its pages.
+pub fn kept(page_folder: &Path) -> String {
+    format!("the pages are kept in {}", page_folder.display())
+}
+
 /// Moves `pdf`, built in `page_folder`, into `save_folder`, named after the time
 /// the scan started, and then deletes `page_folder`. Returns where the PDF is
 /// now. No existing file is overwritten.
@@ -36,9 +47,8 @@ fn place_with(
     save_folder: &Path,
     scanned: &ZonedDateTime,
 ) -> Result<PathBuf> {
-    let stem = format!("scan_{}", scanned.strftime("%Y%m%d_%H%M%S"));
-    let target = move_into(rename, pdf, save_folder, &stem)
-        .with_context(|| format!("the pages are kept in {}", page_folder.display()))?;
+    let target = move_into(rename, pdf, save_folder, &scan_name(scanned))
+        .with_context(|| kept(page_folder))?;
     tracing::info!(path = %target.display(), "placed");
     // Have the new name on disk before the pages go. Not every filesystem can
     // sync a folder, and the PDF is in place either way.
