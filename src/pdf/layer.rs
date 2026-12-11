@@ -20,7 +20,7 @@ const BASELINE: f32 = 0.15;
 
 /// The font's resource name on an existing page. Not [font::NAME]: a page of
 /// someone else's may already use that one.
-const EXISTING_NAME: Name<'static> = Name(b"ScanExpressText");
+const EXISTING_NAME: &str = "ScanExpressText";
 
 /// Where the upright page sits in the page's own coordinates. The upright page
 /// is what the OCR image shows: the crop box turned by "/Rotate" so that it
@@ -45,9 +45,11 @@ impl Placement {
     /// corners in either order), "/Rotate" (clockwise, a multiple of 90) and
     /// "/UserUnit" (points per user space unit).
     pub fn of(page: &Geometry) -> Result<Self> {
-        let [x0, y0, x1, y1] = page.crop_box;
-        let (left, right) = (x0.min(x1), x0.max(x1));
-        let (bottom, top) = (y0.min(y1), y0.max(y1));
+        // The visible box is the crop box within the media box.
+        let sorted = |[x0, y0, x1, y1]: [f32; 4]| [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
+        let (media, crop) = (sorted(page.media_box), sorted(page.crop_box));
+        let (left, bottom) = (crop[0].max(media[0]), crop[1].max(media[1]));
+        let (right, top) = (crop[2].min(media[2]), crop[3].min(media[3]));
         let (width, height) = (right - left, top - bottom);
         ensure!(
             width > 0.0 && height > 0.0 && page.user_unit > 0.0,
@@ -149,7 +151,7 @@ pub fn add(update: &mut Update, pages: &[Vec<Line>], dpi: u32) -> Result<()> {
         if text_layer(
             &mut content,
             &font,
-            EXISTING_NAME,
+            Name(EXISTING_NAME.as_bytes()),
             &mut used,
             lines,
             &place,
@@ -180,7 +182,7 @@ pub fn add(update: &mut Update, pages: &[Vec<Line>], dpi: u32) -> Result<()> {
             Overlay {
                 before: b"q\n".to_vec(),
                 after,
-                fonts: vec![("ScanExpressText".to_string(), ids.font)],
+                fonts: vec![(EXISTING_NAME.to_string(), ids.font)],
             },
         )?;
     }
@@ -246,6 +248,14 @@ mod tests {
         let turned = geometry([0.0, 0.0, 100.0, 50.0], 90, 2.0);
         assert_eq!(Placement::of(&turned).unwrap().height(), 200.0);
         assert_eq!(land(&turned, 100.0, 200.0), [0.0, 50.0]);
+    }
+
+    #[test]
+    fn a_crop_box_sticking_out_of_the_media_box_is_cut_to_it() {
+        // Media box 0..612 x 0..792; the crop box reaches past its left and top.
+        let page = geometry([-50.0, 100.0, 300.0, 900.0], 0, 1.0);
+        assert_eq!(land(&page, 0.0, 0.0), [0.0, 100.0]);
+        assert_eq!(Placement::of(&page).unwrap().height(), 692.0);
     }
 
     #[test]
