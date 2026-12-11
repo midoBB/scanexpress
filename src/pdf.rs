@@ -1,13 +1,13 @@
 //! Lossless PDF writer (TRUTH.md §8) with an invisible text layer (§15.5).
 
 mod font;
-// Wired in by the standalone OCR tickets (30 onward).
-#[allow(dead_code)]
 pub mod inspect;
-#[allow(dead_code)]
 mod layer;
+// strip is for --redo (ticket 31).
 #[allow(dead_code)]
 pub mod update;
+
+pub use self::layer::{add as add_text_layer, upright_size};
 
 use std::{collections::BTreeMap, fs, io::Write, path::Path, time::Instant};
 

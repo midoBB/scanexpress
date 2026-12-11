@@ -1,0 +1,404 @@
+use std::{
+    fs::{self, File},
+    time::{Duration, SystemTime},
+};
+
+use anyhow::bail;
+use opencv::{
+    core::{self, Mat, Scalar},
+    prelude::*,
+};
+
+use super::*;
+
+const SCANNED: &str = "2026-12-11T12:00:00+01:00[+01:00]";
+
+/// A one-colour 8-bit BGR page.
+fn colour(width: i32, height: i32, bgr: [f64; 3]) -> Mat {
+    Mat::new_rows_cols_with_default(
+        height,
+        width,
+        core::CV_8UC3,
+        Scalar::new(bgr[0], bgr[1], bgr[2], 0.0),
+    )
+    .unwrap()
+}
+
+/// An image-only PDF of ScanExpress's own, as the files "ocr" meets, and old
+/// enough not to be taken for one still syncing.
+fn scan(dir: &Path, name: &str, pages: usize) -> PathBuf {
+    let path = dir.join(name);
+    let images: Vec<Mat> = (0..pages).map(|_| colour(60, 80, [255.0; 3])).collect();
+    pdf::write(&path, &images, 72, &SCANNED.parse().unwrap(), None).unwrap();
+    age(&path);
+    path
+}
+
+fn age(path: &Path) {
+    File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+}
+
+fn line(text: &str) -> Line {
+    Line {
+        text: text.into(),
+        bbox: [5.0, 10.0, 55.0, 25.0],
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn text_of(bytes: &[u8], page: i32) -> String {
+    Document::from_bytes(bytes, "application/pdf")
+        .unwrap()
+        .load_page(page)
+        .unwrap()
+        .to_text_page(TextPageFlags::empty())
+        .unwrap()
+        .to_text()
+        .unwrap()
+}
+
+fn run_with(path: &Path, read: &mut Reader) -> Finished {
+    process(path, SystemTime::now(), read)
+}
+
+#[test]
+fn a_scan_gets_its_text_layer_and_keeps_its_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = scan(dir.path(), "a.pdf", 2);
+    let before = fs::read(&path).unwrap();
+    let mut seen = Vec::new();
+    let finished = run_with(&path, &mut |page, dpi| {
+        seen.push((page.cols(), page.rows(), dpi));
+        Ok(vec![line(&format!("Facture {}", seen.len()))])
+    });
+    assert_eq!(finished.outcome, Outcome::Done);
+    // 60x80 points at 200 dpi (MuPDF rounds the edges outwards)
+    assert_eq!(seen, [(167, 223, 200); 2]);
+    let after = fs::read(&path).unwrap();
+    assert!(after.starts_with(&before) && after.len() > before.len());
+    assert!(text_of(&after, 0).contains("Facture 1"));
+    assert!(text_of(&after, 1).contains("Facture 2"));
+    assert_eq!(names(dir.path()), ["a.pdf"]);
+    if let Ok(out) = std::process::Command::new("pdftotext")
+        .arg(&path)
+        .arg("-")
+        .output()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("Facture 1") && text.contains("Facture 2"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn the_page_is_read_as_blue_green_red_not_red_green_blue() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("red.pdf");
+    // BGR (10, 20, 200) is a red page.
+    pdf::write(
+        &path,
+        &[colour(40, 30, [10.0, 20.0, 200.0])],
+        72,
+        &SCANNED.parse().unwrap(),
+        None,
+    )
+    .unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let update = Update::open(&bytes).unwrap();
+    let image = Pages::open(&bytes)
+        .unwrap()
+        .render(0, 72, &update.pages()[0])
+        .unwrap();
+    assert_eq!((image.cols(), image.rows()), (40, 30));
+    let pixel = image.at_2d::<core::Vec3b>(15, 20).unwrap();
+    assert_eq!(pixel.0, [10, 20, 200]);
+}
+
+#[test]
+fn nothing_found_is_done_and_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = scan(dir.path(), "blank.pdf", 1);
+    let before = fs::read(&path).unwrap();
+    let finished = run_with(&path, &mut |_, _| Ok(Vec::new()));
+    assert_eq!(finished.outcome, Outcome::Done);
+    let after = fs::read(&path).unwrap();
+    assert!(after.starts_with(&before));
+    // Marked, so that the next run leaves it.
+    age(&path);
+    let again = run_with(&path, &mut |_, _| Ok(Vec::new()));
+    assert_eq!(
+        again.outcome,
+        Outcome::Skipped("already done by ScanExpress".into())
+    );
+    assert_eq!(fs::read(&path).unwrap(), after);
+}
+
+#[test]
+fn every_failure_leaves_the_input_identical_and_no_temporary_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = scan(dir.path(), "a.pdf", 2);
+    let before = fs::read(&path).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let intact = |dir: &Path| {
+        assert_eq!(fs::read(dir.join("a.pdf")).unwrap(), before);
+        assert_eq!(
+            fs::metadata(dir.join("a.pdf")).unwrap().modified().unwrap(),
+            modified
+        );
+        assert_eq!(names(dir), ["a.pdf"]);
+    };
+
+    // the reader fails on the second page
+    let mut calls = 0;
+    let finished = run_with(&path, &mut |_, _| {
+        calls += 1;
+        if calls == 2 {
+            bail!("model broke")
+        } else {
+            Ok(vec![line("x")])
+        }
+    });
+    assert!(!finished.panicked);
+    let Outcome::Failed(error) = finished.outcome else {
+        panic!("not a failure")
+    };
+    assert!(
+        error.contains("page 2") && error.contains("model broke"),
+        "{error}"
+    );
+    intact(dir.path());
+
+    // the reader panics
+    let finished = run_with(&path, &mut |_, _| panic!("ort crashed"));
+    assert!(finished.panicked);
+    assert!(matches!(finished.outcome, Outcome::Failed(_)));
+    intact(dir.path());
+}
+
+#[test]
+fn a_file_changed_while_reading_is_left_as_its_writer_left_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = scan(dir.path(), "a.pdf", 1);
+    let finished = run_with(&path, &mut |_, _| {
+        // someone appends while the page is being read
+        let mut file = File::options()
+            .append(true)
+            .open(dir.path().join("a.pdf"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, b"\n% more").unwrap();
+        Ok(vec![line("x")])
+    });
+    assert_eq!(finished.outcome, Outcome::Skipped(CHANGED.into()));
+    assert!(fs::read(&path).unwrap().ends_with(b"\n% more"));
+    assert_eq!(names(dir.path()), ["a.pdf"]);
+}
+
+#[test]
+fn the_check_rejects_a_file_without_the_text_it_should_have() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = scan(dir.path(), "a.pdf", 1);
+    let original = fs::read(&path).unwrap();
+    let pages = Update::open(&original).unwrap().pages().to_vec();
+
+    let mut with_layer = Update::open(&original).unwrap();
+    pdf::add_text_layer(&mut with_layer, &[vec![line("Bonjour")]], DPI).unwrap();
+    let good = with_layer.finish("test", Timestamp::now()).unwrap();
+    check(&original, &good, &pages, &[true]).unwrap();
+
+    // marked, but with no layer
+    let empty = Update::open(&original)
+        .unwrap()
+        .finish("test", Timestamp::now())
+        .unwrap();
+    let error = check(&original, &empty, &pages, &[true]).unwrap_err();
+    assert!(format!("{error:#}").contains("no text"), "{error:#}");
+    check(&original, &empty, &pages, &[false]).unwrap();
+
+    // not the original's bytes as the prefix
+    let mut other = good.clone();
+    other[10] ^= 1;
+    assert!(check(&original, &other, &pages, &[true]).is_err());
+}
+
+/// A one-page PDF whose page dictionary carries "extra", classic xref.
+fn raw_pdf(extra: &str) -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R {extra} >>"),
+        "<< /Length 4 >>\nstream\n0 g\n\nendstream".to_owned(),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    out
+}
+
+#[test]
+fn a_render_has_the_size_the_text_layer_assumes() {
+    // (page extras, render width x height in pixels at 72 dpi)
+    let cases = [
+        ("", (200, 100)),
+        ("/Rotate 90", (100, 200)),
+        ("/Rotate 180", (200, 100)),
+        ("/Rotate 270", (100, 200)),
+        ("/CropBox [20 10 120 90]", (100, 80)),
+        ("/Rotate 90 /CropBox [20 10 120 90]", (80, 100)),
+        ("/UserUnit 2", (400, 200)),
+    ];
+    for (extra, (width, height)) in cases {
+        let bytes = raw_pdf(extra);
+        let update = Update::open(&bytes).unwrap();
+        let image = Pages::open(&bytes)
+            .unwrap()
+            .render(0, 72, &update.pages()[0])
+            .unwrap_or_else(|e| panic!("{extra}: {e:#}"));
+        assert_eq!((image.cols(), image.rows()), (width, height), "{extra}");
+    }
+}
+
+#[test]
+fn a_render_that_does_not_fit_the_page_boxes_is_refused() {
+    let bytes = raw_pdf("");
+    let update = Update::open(&bytes).unwrap();
+    let mut wrong = update.pages()[0].clone();
+    wrong.rotate = 90;
+    let error = Pages::open(&bytes)
+        .unwrap()
+        .render(0, 72, &wrong)
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("renders as"), "{error:#}");
+}
+
+#[test]
+fn the_run_reports_each_file_and_whether_any_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = dir.path().join("notes.txt");
+    fs::write(&text, "not a pdf").unwrap();
+    age(&text);
+    let missing = dir.path().join("missing.pdf");
+    let mut out = Vec::new();
+    // Neither file needs OCR, so no model is loaded.
+    let failed = run(
+        &[text.clone(), missing.clone()],
+        vec![Model::French],
+        &mut out,
+    );
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains(&format!("{}: skipped: not a PDF", text.display())),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("{}: skipped: cannot be read", missing.display())),
+        "{out}"
+    );
+    assert!(
+        out.ends_with("2 files: 0 done, 2 skipped, 0 failed\n"),
+        "{out}"
+    );
+    assert!(!failed);
+}
+
+/// The done-when of ticket 30: a scan of ScanExpress's own, read by the
+/// command, gives `pdftotext` the strings of `text.txt`; as many as the
+/// layer written at scan time does.
+#[test]
+fn a_scan_of_our_own_yields_the_text_txt_strings_to_pdftotext() {
+    use crate::{
+        fixtures,
+        ocr::acceptance::{found, pdftotext, strings, upright},
+    };
+
+    let _cores = fixtures::cores();
+    let folders = fixtures::holding(&["v2_ref.png", "text.txt"]);
+    if folders.is_empty() {
+        eprintln!("skipped: no fixtures");
+        return;
+    }
+    if std::process::Command::new("pdftotext")
+        .arg("-v")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipped: pdftotext is not installed");
+        return;
+    }
+    let languages = vec![Model::French, Model::Arabic];
+    let mut engine = Engine::new(languages.clone());
+    let scratch = tempfile::tempdir().unwrap();
+    let (mut total, mut command, mut at_scan) = (0, 0, 0);
+    for folder in folders {
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let page = upright(&folder);
+        let wanted = strings(&fs::read_to_string(folder.join("text.txt")).unwrap());
+
+        // the scan flow's own output, with its layer
+        let lines = engine.read(&page, 300).unwrap();
+        let with_layer = scratch.path().join(format!("{name}-scan.pdf"));
+        pdf::write(
+            &with_layer,
+            std::slice::from_ref(&page),
+            300,
+            &SCANNED.parse().unwrap(),
+            Some(&[lines]),
+        )
+        .unwrap();
+        let scan_time = found(&pdftotext(&with_layer).unwrap(), &wanted).len();
+
+        // the same scan with no layer, as a file that is met later
+        let plain = scratch.path().join(format!("{name}.pdf"));
+        pdf::write(&plain, &[page], 300, &SCANNED.parse().unwrap(), None).unwrap();
+        age(&plain);
+        let before = fs::read(&plain).unwrap();
+        let mut out = Vec::new();
+        assert!(!run(
+            std::slice::from_ref(&plain),
+            languages.clone(),
+            &mut out
+        ));
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(": done\n"), "{out}");
+        assert!(fs::read(&plain).unwrap().starts_with(&before));
+        let by_command = found(&pdftotext(&plain).unwrap(), &wanted).len();
+
+        eprintln!(
+            "{name}: {by_command} of {} found (the scan flow's layer: {scan_time})",
+            wanted.len()
+        );
+        total += wanted.len();
+        command += by_command;
+        at_scan += scan_time;
+    }
+    eprintln!("{command} / {total} (scan flow {at_scan})");
+    assert!(
+        command > 0 && command * 10 >= at_scan * 9,
+        "{command} against {at_scan}"
+    );
+}

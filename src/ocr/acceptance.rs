@@ -15,7 +15,7 @@ use crate::{fixtures, pdf, rotate};
 const DPI: u32 = 300;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Printed,
     Handwritten,
 }
@@ -38,7 +38,7 @@ fn normalized(text: &str) -> String {
 }
 
 /// The strings of a `text.txt`, each with its kind.
-fn strings(text: &str) -> Vec<(Kind, String)> {
+pub(crate) fn strings(text: &str) -> Vec<(Kind, String)> {
     let mut kind = Kind::Printed;
     let mut found = Vec::new();
     for line in text.lines() {
@@ -53,7 +53,7 @@ fn strings(text: &str) -> Vec<(Kind, String)> {
 }
 
 /// The strings of `wanted` that `text` holds, within a line.
-fn found<'a>(text: &str, wanted: &'a [(Kind, String)]) -> Vec<&'a (Kind, String)> {
+pub(crate) fn found<'a>(text: &str, wanted: &'a [(Kind, String)]) -> Vec<&'a (Kind, String)> {
     let text = normalized(text);
     wanted
         .iter()
@@ -64,7 +64,7 @@ fn found<'a>(text: &str, wanted: &'a [(Kind, String)]) -> Vec<&'a (Kind, String)
         .collect()
 }
 
-fn pdftotext(pdf: &Path) -> Option<String> {
+pub(crate) fn pdftotext(pdf: &Path) -> Option<String> {
     let output = match Command::new("pdftotext").arg(pdf).arg("-").output() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         output => output.unwrap(),
@@ -73,7 +73,7 @@ fn pdftotext(pdf: &Path) -> Option<String> {
     Some(String::from_utf8(output.stdout).unwrap())
 }
 
-fn upright(folder: &Path) -> Mat {
+pub(crate) fn upright(folder: &Path) -> Mat {
     let page = fixtures::read(folder.join("v2_ref.png"));
     let turn: i32 = fs::read_to_string(folder.join("expected.toml"))
         .expect("an expected.toml")

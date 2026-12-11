@@ -145,21 +145,8 @@ impl Config {
         let codes = codes
             .as_sequence()
             .context("ocr.languages must be a list such as [fr, ar]")?;
-        let mut languages = Vec::new();
-        for code in codes {
-            let language = match code.as_str() {
-                Some("fr") => Model::French,
-                Some("ar") => Model::Arabic,
-                _ => anyhow::bail!("ocr.languages holds only fr and ar"),
-            };
-            anyhow::ensure!(
-                !languages.contains(&language),
-                "ocr.languages repeats a language"
-            );
-            languages.push(language);
-        }
-        anyhow::ensure!(!languages.is_empty(), "ocr.languages must not be empty");
-        Ok((enabled, languages))
+        let codes: Vec<&str> = codes.iter().map(|c| c.as_str().unwrap_or("")).collect();
+        Ok((enabled, parse_languages("ocr.languages", &codes)?))
     }
 
     /// A non-empty string at `section.key`.
@@ -177,6 +164,23 @@ impl Config {
             map.insert(key.into(), value.into());
         }
     }
+}
+
+/// The languages named by `codes` ("fr", "ar"), in order. `what` names the
+/// setting for the error messages.
+pub fn parse_languages(what: &str, codes: &[&str]) -> Result<Vec<Model>> {
+    let mut languages = Vec::new();
+    for code in codes {
+        let language = match *code {
+            "fr" => Model::French,
+            "ar" => Model::Arabic,
+            _ => anyhow::bail!("{what} holds only fr and ar"),
+        };
+        anyhow::ensure!(!languages.contains(&language), "{what} repeats a language");
+        languages.push(language);
+    }
+    anyhow::ensure!(!languages.is_empty(), "{what} must not be empty");
+    Ok(languages)
 }
 
 pub fn base_dirs() -> Result<BaseDirs> {

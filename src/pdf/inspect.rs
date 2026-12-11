@@ -46,6 +46,8 @@ pub enum Reason {
 
 impl Reason {
     /// Whether "--redo" overrides it: only the two "already done" reasons.
+    // For --redo (ticket 31).
+    #[allow(dead_code)]
     pub fn redo_overrides(self) -> bool {
         matches!(self, Self::DoneByScanExpress | Self::DoneByInboxOcr)
     }

@@ -2,7 +2,7 @@
 //! detection.
 
 #[cfg(test)]
-mod acceptance;
+pub(crate) mod acceptance;
 mod detect;
 mod merge;
 mod recognize;

@@ -45,16 +45,7 @@ impl Placement {
     /// corners in either order), "/Rotate" (clockwise, a multiple of 90) and
     /// "/UserUnit" (points per user space unit).
     pub fn of(page: &Geometry) -> Result<Self> {
-        // The visible box is the crop box within the media box.
-        let sorted = |[x0, y0, x1, y1]: [f32; 4]| [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
-        let (media, crop) = (sorted(page.media_box), sorted(page.crop_box));
-        let (left, bottom) = (crop[0].max(media[0]), crop[1].max(media[1]));
-        let (right, top) = (crop[2].min(media[2]), crop[3].min(media[3]));
-        let (width, height) = (right - left, top - bottom);
-        ensure!(
-            width > 0.0 && height > 0.0 && page.user_unit > 0.0,
-            "a page has an empty crop box or a unit of 0"
-        );
+        let (left, bottom, width, height) = visible(page)?;
         // Upright (u, v) -> user space: x = a·u + c·v + e, y = b·u + d·v + f.
         // Turning the page clockwise by r takes its bottom-left corner to the
         // top-left (90), top-right (180) or bottom-right (270).
@@ -73,6 +64,7 @@ impl Placement {
     }
 
     /// Height of the upright page in points.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn height(&self) -> f32 {
         self.height
     }
@@ -82,6 +74,32 @@ impl Placement {
         let [a, b, c, d, e, f] = self.matrix;
         [a, b, c, d, u * a + v * c + e, u * b + v * d + f]
     }
+}
+
+/// The crop box within the media box (corners given in either order): left,
+/// bottom, width and height in user space units.
+fn visible(page: &Geometry) -> Result<(f32, f32, f32, f32)> {
+    let sorted = |[x0, y0, x1, y1]: [f32; 4]| [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
+    let (media, crop) = (sorted(page.media_box), sorted(page.crop_box));
+    let (left, bottom) = (crop[0].max(media[0]), crop[1].max(media[1]));
+    let (right, top) = (crop[2].min(media[2]), crop[3].min(media[3]));
+    let (width, height) = (right - left, top - bottom);
+    ensure!(
+        width > 0.0 && height > 0.0 && page.user_unit > 0.0,
+        "a page has an empty crop box or a unit of 0"
+    );
+    Ok((left, bottom, width, height))
+}
+
+/// Width and height of the upright page, in points: what a render of it at
+/// `dpi` is `dpi / 72` times as many pixels across.
+pub fn upright_size(page: &Geometry) -> Result<[f32; 2]> {
+    let (_, _, width, height) = visible(page)?;
+    let (width, height) = match page.rotate {
+        90 | 270 => (height, width),
+        _ => (width, height),
+    };
+    Ok([width * page.user_unit, height * page.user_unit])
 }
 
 /// Adds `lines` to a page's content as invisible text (render mode 3): each

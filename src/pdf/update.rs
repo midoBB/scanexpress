@@ -629,7 +629,7 @@ fn write_xref(out: &mut Vec<u8>, offsets: &BTreeMap<u32, usize>) {
     }
 }
 
-fn verify(file: &[u8], base: usize, before: &[Geometry]) -> Result<()> {
+pub fn verify(file: &[u8], base: usize, before: &[Geometry]) -> Result<()> {
     let doc = PdfDocument::from_bytes(file).context("the updated file does not parse")?;
     let (_, after) = read_pages(&doc)?;
     ensure!(

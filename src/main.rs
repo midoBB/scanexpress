@@ -8,10 +8,13 @@ mod output;
 mod pdf;
 mod rotate;
 mod scanner;
+mod standalone;
 mod ui;
 
+use std::{io, path::PathBuf, process::ExitCode};
+
 use anyhow::Result;
-use clap::Parser;
+use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 
 use crate::config::Config;
 
@@ -22,16 +25,49 @@ struct Cli {
     /// Choose the scanner and save folder again
     #[arg(short, long)]
     select: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
 }
 
-fn main() -> Result<()> {
+#[derive(Subcommand)]
+enum Command {
+    /// Add an invisible text layer to scanned PDFs, in place
+    ///
+    /// Each file is one line of output: done, skipped with the reason, or
+    /// failed with the error. Exit status 1 if any file failed. A file is
+    /// never changed unless the new one has been read back and checked.
+    Ocr {
+        /// PDF files to read
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+
+        /// Languages to read, in order of preference (default: the config's)
+        #[arg(long, value_delimiter = ',', value_name = "LANGUAGES")]
+        lang: Option<Vec<String>>,
+    },
+}
+
+fn main() -> Result<ExitCode> {
     // Exits here for --help, --version and bad arguments.
     let cli = Cli::parse();
+    if cli.command.is_some() && cli.select {
+        Cli::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                "--select belongs to the scan flow, not to a command",
+            )
+            .exit();
+    }
     // A log that cannot be opened must not stop a scan.
     if let Err(e) = log::default_path().and_then(|path| log::init(&path)) {
         eprintln!("warning: {e:#}");
     }
-    run(&cli).inspect_err(|e| tracing::error!("{e:#}"))
+    match cli.command {
+        None => run(&cli).map(|()| ExitCode::SUCCESS),
+        Some(Command::Ocr { files, lang }) => ocr(&files, lang.as_deref()),
+    }
+    .inspect_err(|e| tracing::error!("{e:#}"))
 }
 
 fn run(cli: &Cli) -> Result<()> {
@@ -40,4 +76,23 @@ fn run(cli: &Cli) -> Result<()> {
     let config = Config::load(&config_path)?;
     log::startup(&config_path, &config);
     ui::run(config, config_path, cli.select)
+}
+
+/// `ocr FILE...`: needs no scanner, and runs whether or not the config turns
+/// OCR on for scans (§16.1).
+fn ocr(files: &[PathBuf], lang: Option<&[String]>) -> Result<ExitCode> {
+    let config = Config::load(&Config::default_path()?)?;
+    let languages = match lang {
+        Some(codes) => {
+            let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
+            config::parse_languages("--lang", &codes)?
+        }
+        None => config.ocr_languages(),
+    };
+    let failed = standalone::run(files, languages, &mut io::stdout().lock());
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }

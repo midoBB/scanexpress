@@ -6,7 +6,7 @@ The old Go implementation was removed at cut-over (ticket 14); it remains in the
 
 Work is split into tickets under [`tickets/`](tickets/). Each ticket names the sections of this file it implements.
 
-**OCR (§15) is specified; only its inference runtime, models, text detection, line recognition, language merge and the PDF text layer are built; the scan flow does not call them yet. Standalone OCR of existing PDFs (§16, commands `ocr` and `ocrdir`) is specified and approved (ticket 25); none of it is built.**
+**OCR (§15) is specified; only its inference runtime, models, text detection, line recognition, language merge and the PDF text layer are built; the scan flow does not call them yet. Standalone OCR of existing PDFs (§16, commands `ocr` and `ocrdir`) is specified and approved (ticket 25); `ocr FILE...` is built (ticket 30, without `--redo`); `ocrdir` and `--redo` are not.**
 
 ---
 
@@ -325,10 +325,12 @@ The OCR itself is §15.4–§15.7: same models, same merge, same text layer, sam
 - The layer is appended as an **incremental update** after the last `%%EOF`; the original bytes are never changed. `/Info` gets `/ScanExpressOCR` (version, time) and `/ScanExpressOCRBase` (the original length). `--redo` truncates to the base (after checking the bytes before it against a hash kept in the marker) and runs again; for an `inbox-ocr` file it uses `/InboxOCRBase`.
 - Page boxes map to the page's own coordinates: crop box, `/Rotate`, `/UserUnit`. The page's rotation is kept. The new content is wrapped in `q … Q`.
 - **Commit** as `inbox-ocr` did: write a hidden temp file beside the target, verify it (same page count, sizes and rotations, marker present, original bytes are the prefix), fsync, check the original's mtime and size did not change meanwhile (else leave it: "changed while reading"), rename over it, fsync the folder, keep the mode. On error or panic the original is untouched and the temp file removed (§15.6 in spirit).
-- A page with no text found is not an error.
+- A page with no text found is not an error. A file whose pages all have none gets the marker only, so it is not read again.
+- The temporary file is named `.scanexpress-ocr-PID.tmp` beside the target (a symlink is followed); a process killed meanwhile leaves it, hidden, and the original untouched. The new file is read back from the disk and checked (bytes before the base equal the original, page count, sizes, rotations, marker, and text extractable by MuPDF from every page where lines were found); "unchanged" means the original's length, mtime, device and inode are as when it was read.
+- A render whose size differs from the page's crop box, `/Rotate` and `/UserUnit` by more than 2.5 px fails the file (the layer would land in the wrong place); a page over 100 megapixels at 200 dpi fails it too.
 
 ### 16.3 Output and exit
-One line per file (`done`, `skipped: reason`, `failed: error`), then a total. Exit 1 if any file failed, else 0. A failing file never stops the others. `--dry-run` lists go or skipped, and writes nothing. Models load only when a file needs OCR. Log time and line count per page, never text (§13).
+One line per file (`FILE: done`, `FILE: skipped: reason`, `FILE: failed: error`; "changed while reading" is a skip), then a total (`3 files: 1 done, 1 skipped, 1 failed`). Exit 1 if any file failed, else 0. A failing file never stops the others. `--dry-run` lists go or skipped, and writes nothing. Models load only when a file needs OCR. Log time and line count per page, never text (§13).
 
 ### 16.4 Open
 - Page renderer (ticket 26, decided by the user 2026-12-11): the `mupdf` crate renders every page, at 200 dpi by default (config). No direct image read, no subprocess. At the stored dpi it returns the scanner's pixels exactly; measurements in `docs/pdf-page-rendering.md`. It adds MuPDF, compiled from vendored source and linked statically (§14), and makes the distributed binary AGPL-3.0 (`licenses/`).

@@ -45,3 +45,60 @@ fn a_missing_scanimage_is_named_and_the_exit_is_a_failure() {
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("scanimage was not found on PATH"), "{error}");
 }
+
+/// A file the command will not skip for being too new.
+fn old_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+    path
+}
+
+#[test]
+fn ocr_needs_no_scanner_and_names_each_file() {
+    let dir = TempDir::new().unwrap();
+    let text = old_file(dir.path(), "notes.txt", b"not a pdf");
+    let missing = dir.path().join("missing.pdf");
+    let output = scanexpress(&["ocr", text.to_str().unwrap(), missing.to_str().unwrap()]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(!stderr.contains("scanimage"), "{stderr}");
+    assert_eq!(
+        stdout,
+        format!(
+            "{}: skipped: not a PDF\n{}: skipped: cannot be read\n2 files: 0 done, 2 skipped, 0 failed\n",
+            text.display(),
+            missing.display()
+        )
+    );
+    assert_eq!(std::fs::read(&text).unwrap(), b"not a pdf");
+}
+
+#[test]
+fn ocr_asks_for_files_and_known_languages() {
+    let none = scanexpress(&["ocr"]);
+    assert!(!none.status.success());
+    assert!(String::from_utf8_lossy(&none.stderr).contains("FILES"));
+
+    for lang in ["de", "fr,fr", ""] {
+        let output = scanexpress(&["ocr", "--lang", lang, "x.pdf"]);
+        assert!(!output.status.success(), "{lang}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("--lang"), "{error}");
+    }
+    let output = scanexpress(&["--select", "ocr", "x.pdf"]);
+    assert!(!output.status.success());
+}
+
+#[test]
+fn ocr_help_names_its_language_option() {
+    let output = scanexpress(&["ocr", "--help"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("--lang"));
+}
