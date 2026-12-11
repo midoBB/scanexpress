@@ -81,12 +81,22 @@ pub fn replace(
         path: folder.join(format!(".scanexpress-ocr-{}.tmp", std::process::id())),
         kept: false,
     };
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp.path)
-        .with_context(|| format!("cannot create {}", temp.path.display()))?;
+    let create = || {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp.path)
+    };
+    let mut file = match create() {
+        // The name holds this process's id: what is there was left by a
+        // killed process that had the id before, so it is nobody's.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(&temp.path).and_then(|()| create())
+        }
+        other => other,
+    }
+    .with_context(|| format!("cannot create {}", temp.path.display()))?;
     write(&mut file).context("cannot write the new file")?;
     file.sync_all().context("cannot sync the new file")?;
     drop(file);
@@ -151,6 +161,20 @@ mod tests {
         assert_eq!(done.unwrap(), Committed::Replaced);
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o640);
+        assert_eq!(names(dir.path()), ["scan.pdf"]);
+    }
+
+    #[test]
+    fn a_temporary_file_left_by_a_killed_process_does_not_stop_the_next_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = original(dir.path());
+        let stale = dir
+            .path()
+            .join(format!(".scanexpress-ocr-{}.tmp", std::process::id()));
+        fs::write(&stale, b"half").unwrap();
+        let stamp = Stamp::of(&path).unwrap();
+        let done = replace(&path, &stamp, bytes(b"new"), |_| Ok(()));
+        assert_eq!(done.unwrap(), Committed::Replaced);
         assert_eq!(names(dir.path()), ["scan.pdf"]);
     }
 
