@@ -109,8 +109,6 @@ fn text_axis(page: &Mat) -> opencv::Result<Option<Axis>> {
     /// A page with less ink than this has too little print to tell: the profiles
     /// of a few words and some rules are noise. Whole fixtures have 5% or more.
     const MIN_INK: f64 = 0.02;
-    /// Side of the tiles the profiles are taken on.
-    const TILE: i32 = 100;
     const MIN_RATIO: f64 = 1.5;
 
     let scale = f64::from(SIDE) / f64::from(page.cols().max(page.rows()));
@@ -169,18 +167,7 @@ fn text_axis(page: &Mat) -> opencv::Result<Option<Axis>> {
     if core::mean(&text, &core::no_array())?[0] < MIN_INK * 255.0 {
         return Ok(None);
     }
-    // Tile by tile, so that neither the layout of the page (a block of print
-    // between blank margins) nor a slight tilt, which smears the lines across a
-    // whole page but not across a tile, swamps the lines themselves.
-    // Partial tiles at the right and bottom edges are left out.
-    let (mut rows, mut columns) = (0.0, 0.0);
-    for ty in 0..text.rows() / TILE {
-        for tx in 0..text.cols() / TILE {
-            let part = Mat::roi(&text, Rect::new(tx * TILE, ty * TILE, TILE, TILE))?;
-            rows += profile_variance(&part, 1)?;
-            columns += profile_variance(&part, 0)?;
-        }
-    }
+    let (rows, columns) = tiled_variances(&text)?;
     Ok(if rows > MIN_RATIO * columns {
         Some(Axis::Horizontal)
     } else if columns > MIN_RATIO * rows {
@@ -188,6 +175,26 @@ fn text_axis(page: &Mat) -> opencv::Result<Option<Axis>> {
     } else {
         None
     })
+}
+
+/// The summed variances of the row and column profiles of every tile of the
+/// mask. Tile by tile, so that neither the layout of the page (a block of print
+/// between blank margins) nor a slight tilt, which smears the lines across a
+/// whole page but not across a tile, swamps the lines themselves. Partial tiles
+/// at the right and bottom edges are left out.
+fn tiled_variances(mask: &Mat) -> opencv::Result<(f64, f64)> {
+    /// Side of the tiles the profiles are taken on.
+    const TILE: i32 = 100;
+
+    let (mut rows, mut columns) = (0.0, 0.0);
+    for y in 0..mask.rows() / TILE {
+        for x in 0..mask.cols() / TILE {
+            let tile = Mat::roi(mask, Rect::new(x * TILE, y * TILE, TILE, TILE))?;
+            rows += profile_variance(&tile, 1)?;
+            columns += profile_variance(&tile, 0)?;
+        }
+    }
+    Ok((rows, columns))
 }
 
 /// Clears the connected strokes that are long and thin in either direction:
