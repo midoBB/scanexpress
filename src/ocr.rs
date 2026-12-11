@@ -1,6 +1,8 @@
 //! OCR (TRUTH.md §15): the inference runtime, its embedded models and text
 //! detection.
 
+#[cfg(test)]
+mod acceptance;
 mod detect;
 mod merge;
 mod recognize;

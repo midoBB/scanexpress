@@ -26,3 +26,4 @@ unicode-general-category = "1.1.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+unicode-normalization = "0.1"
