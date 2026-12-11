@@ -208,7 +208,7 @@ fn unclip(rect: RotatedRect) -> RotatedRect {
 }
 
 /// The corners of a rectangle, in the order of [`Quad`].
-fn corners(rect: RotatedRect) -> opencv::Result<[Point2f; 4]> {
+pub(super) fn corners(rect: RotatedRect) -> opencv::Result<[Point2f; 4]> {
     let mut points = [Point2f::default(); 4];
     rect.points(&mut points)?;
     // PaddleX's order: of the two leftmost, the upper one is the top left and
