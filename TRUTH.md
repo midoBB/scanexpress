@@ -6,7 +6,7 @@ The old Go implementation was removed at cut-over (ticket 14); it remains in the
 
 Work is split into tickets under [`tickets/`](tickets/). Each ticket names the sections of this file it implements.
 
-**OCR (§15) is specified; only its inference runtime, models, text detection, line recognition, language merge and the PDF text layer are built; the scan flow does not call them yet. Standalone OCR of existing PDFs (§16, commands `ocr` and `ocrdir`) is specified and proposed, awaiting the user's approval (ticket 25); none of it is built.**
+**OCR (§15) is specified; only its inference runtime, models, text detection, line recognition, language merge and the PDF text layer are built; the scan flow does not call them yet. Standalone OCR of existing PDFs (§16, commands `ocr` and `ocrdir`) is specified and approved (ticket 25); none of it is built.**
 
 ---
 
@@ -303,7 +303,7 @@ On the fixtures, ScanExpress's output yields to `pdftotext` at least as many `te
 
 ## 16. Standalone OCR (`ocr`, `ocrdir`)
 
-**Status: proposed, 2026-12-11 (ticket 25). Lines marked [open] wait for the user or for the named ticket.**
+**Status: approved by the user, 2026-12-11 (ticket 25). Lines marked [open] wait for the user or for the named ticket.**
 
 Decided 2026-12-11: OCR of existing PDFs comes back, reversing §3 and §15.1 in part. Two commands, both plain-text (no TUI), neither needs `scanimage`:
 
