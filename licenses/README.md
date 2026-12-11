@@ -1,7 +1,7 @@
 # Licences of what is linked into the binary
 
 The release publishes these beside the binary. The embedded models have their
-own record in [`../models/README.md`](../models/README.md).
+own record in `models/README.md` (`models.md` among the release files).
 
 | Component | Licence | Files |
 |---|---|---|

@@ -161,6 +161,10 @@ cargo clippy --all-targets --locked -- -D warnings
 
 The PDF tests need `poppler-utils`.
 
+The models are built into the binary, so compiling it takes a few gigabytes of
+memory. If memory is short, run fewer compilers at once, for example with
+`CARGO_BUILD_JOBS=2`.
+
 The enhancement is checked against ImageMagick 7 output on private scans, which
 are never committed. To make a fixture from a scanner PDF (needs `pdfimages` and
 `magick`), then compare, with side-by-side images written to the temp folder:

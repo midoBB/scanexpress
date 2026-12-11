@@ -104,6 +104,12 @@ static LINKED_RUN: Run = Runtime::run;
 static LINKED_DICTIONARY: fn(Model) -> Result<Vec<String>> = Model::dictionary;
 
 fn load(model: Model) -> Result<Session> {
+    // Without it the prebuilt ONNX Runtime dies on an illegal instruction,
+    // which nothing can catch, and a scan must not be lost to OCR (§15.6).
+    anyhow::ensure!(
+        std::arch::is_x86_feature_detected!("avx2"),
+        "this CPU has no AVX2, which ONNX Runtime needs"
+    );
     Ok(Session::builder(&environment()?)?.commit_from_memory(model.onnx())?)
 }
 
@@ -155,7 +161,7 @@ mod tests {
 
         // The class counts of TRUTH.md §15.4 step 5.
         for (model, classes) in [(Model::French, 18710), (Model::Arabic, 749)] {
-            // Twice, so the second run reuses the session.
+            // The second run is on the session the first one left.
             for _ in 0..2 {
                 let shape = blank_run(&mut runtime, model, 48, 320);
 
