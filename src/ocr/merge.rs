@@ -1,6 +1,6 @@
 //! Merging the two languages' lines, and Arabic in visual order (TRUTH.md
-//! §15.4 step 6 and §15.5): ports of the script's `merge_lines`, `iou`, `is_arabic` and `visual_order`.
-//! They match its behaviour on purpose, quirks included.
+//! §15.4 step 6 and §15.5): ports of the script's `merge_lines`,
+//! `iou`, `is_arabic` and `visual_order`. They match its behaviour on purpose, quirks included.
 
 use std::cmp::Ordering;
 
@@ -189,7 +189,7 @@ mod tests {
     use super::*;
 
     // Expected values are those of the script's own functions (inbox_ocr.py),
-    // run on the same inputs.
+    // run on the same inputs. The IoU and ordering cases are worked by hand.
 
     #[test]
     fn is_arabic_wants_half_the_letters_to_be_arabic() {
@@ -328,11 +328,40 @@ mod tests {
     }
 
     #[test]
+    fn an_overlap_of_exactly_half_is_not_the_same_line() {
+        let result = merged(
+            vec![line("a", [0.0, 0.0, 10.0, 10.0])],
+            vec![line("مرحبا", [0.0, 0.0, 10.0, 5.0])],
+        );
+        assert_eq!(
+            result,
+            [
+                line("a", [0.0, 0.0, 10.0, 10.0]),
+                line("مرحبا", [0.0, 0.0, 10.0, 5.0])
+            ]
+        );
+    }
+
+    #[test]
+    fn the_first_of_equal_overlaps_is_the_one_replaced() {
+        let result = merged(
+            vec![
+                line("a", [0.0, 0.0, 10.0, 10.0]),
+                line("b", [0.0, 0.0, 10.0, 10.0]),
+            ],
+            vec![line("مرحبا", [0.0, 0.0, 10.0, 10.0])],
+        );
+        let texts: Vec<_> = result.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["مرحبا", "b"]);
+    }
+
+    #[test]
     fn lines_are_ordered_by_rounded_row_then_left_and_halves_go_to_even() {
         let result = merged(
             vec![
                 line("c", [50.0, 30.0, 60.0, 40.0]),
-                // 7.5 / 15 = 0.5 rounds to 0, 22.5 / 15 = 1.5 to 2 (as c's 2).
+                // Halves go to the even row: 7.5 / 15 = 0.5 is row 0, and 22.5 / 15 = 1.5
+                // is row 2, with c, so d (left 0) comes before c (left 50).
                 line("b", [0.0, 7.5, 10.0, 17.0]),
                 line("a", [90.0, 0.0, 100.0, 10.0]),
                 line("d", [0.0, 22.5, 10.0, 30.0]),
