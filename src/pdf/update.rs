@@ -146,6 +146,11 @@ impl Update {
             "a chunk must hold exactly object {}",
             id.get()
         );
+        ensure!(
+            (self.first_new..self.next).contains(&(id.get() as u32)),
+            "object {} was not allocated by this update",
+            id.get()
+        );
         self.push(id.get() as u32, chunk.as_bytes())
     }
 
@@ -271,26 +276,7 @@ impl Update {
     fn rewrite_page(&self, index: usize, placed: &Placed) -> Result<Vec<u8>> {
         let page = &self.pages[index];
         let mut out = format!("{} 0 obj\n<<", page.number).into_bytes();
-        for i in 0..page.dict.dict_len()? {
-            let key = page
-                .dict
-                .get_dict_key(i as i32)?
-                .context("dictionary key")?
-                .as_name()?;
-            if key == b"Contents" || key == b"Resources" {
-                continue;
-            }
-            out.push(b' ');
-            put_name(&key, &mut out);
-            out.push(b' ');
-            put(
-                &page
-                    .dict
-                    .get_dict_val(i as i32)?
-                    .context("dictionary value")?,
-                &mut out,
-            )?;
-        }
+        put_entries(&page.dict, &[b"Contents", b"Resources"], &mut out)?;
 
         // Contents: [before] + the old streams + [after].
         out.extend_from_slice(b" /Contents [");
@@ -335,39 +321,24 @@ impl Update {
         let mut taken = HashSet::new();
         let mut old_fonts = None;
         if let Some(resources) = &resources {
-            for i in 0..resources.dict_len()? {
-                let key = resources
-                    .get_dict_key(i as i32)?
-                    .context("resource key")?
-                    .as_name()?;
-                let value = resources
-                    .get_dict_val(i as i32)?
-                    .context("resource value")?;
-                if key == b"Font" {
-                    old_fonts = deref(&value)?.filter(|f| f.is_dict().unwrap_or(false));
-                    continue;
-                }
-                out.push(b' ');
-                put_name(&key, &mut out);
-                out.push(b' ');
-                put(&value, &mut out)?;
-            }
+            put_entries(resources, &[b"Font"], &mut out)?;
+            old_fonts = resources
+                .get_dict("Font")?
+                .map(|f| deref(&f))
+                .transpose()?
+                .flatten()
+                .filter(|f| f.is_dict().unwrap_or(false));
         }
         out.extend_from_slice(b" /Font <<");
         if let Some(fonts) = &old_fonts {
+            put_entries(fonts, &[], &mut out)?;
             for i in 0..fonts.dict_len()? {
-                let key = fonts
-                    .get_dict_key(i as i32)?
-                    .context("font key")?
-                    .as_name()?;
-                out.push(b' ');
-                put_name(&key, &mut out);
-                out.push(b' ');
-                put(
-                    &fonts.get_dict_val(i as i32)?.context("font value")?,
-                    &mut out,
-                )?;
-                taken.insert(key);
+                taken.insert(
+                    fonts
+                        .get_dict_key(i as i32)?
+                        .context("font key")?
+                        .as_name()?,
+                );
             }
         }
         for (name, font) in &placed.fonts {
@@ -393,21 +364,7 @@ impl Update {
             .flatten()
             && info.is_dict()?
         {
-            {
-                for i in 0..info.dict_len()? {
-                    let key = info
-                        .get_dict_key(i as i32)?
-                        .context("info key")?
-                        .as_name()?;
-                    out.push(b' ');
-                    put_name(&key, &mut out);
-                    out.push(b' ');
-                    put(
-                        &info.get_dict_val(i as i32)?.context("info value")?,
-                        &mut out,
-                    )?;
-                }
-            }
+            put_entries(&info, &[], &mut out)?;
         }
         let base = i32::try_from(self.original.len()).context("a file of 2 GiB or more")?;
         let value = format!("scanexpress {version} {at}");
@@ -672,6 +629,27 @@ fn put(object: &PdfObject, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(b" >>");
     } else {
         bail!("an object that cannot be copied");
+    }
+    Ok(())
+}
+
+/// Writes " /Key value" for each entry of "dict" whose key is not in "skip".
+fn put_entries(dict: &PdfObject, skip: &[&[u8]], out: &mut Vec<u8>) -> Result<()> {
+    for i in 0..dict.dict_len()? {
+        let key = dict
+            .get_dict_key(i as i32)?
+            .context("dictionary key")?
+            .as_name()?;
+        if skip.contains(&key.as_slice()) {
+            continue;
+        }
+        out.push(b' ');
+        put_name(&key, out);
+        out.push(b' ');
+        put(
+            &dict.get_dict_val(i as i32)?.context("dictionary value")?,
+            out,
+        )?;
     }
     Ok(())
 }
