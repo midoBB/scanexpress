@@ -6,7 +6,7 @@ The old Go implementation was removed at cut-over (ticket 14); it remains in the
 
 Work is split into tickets under [`tickets/`](tickets/). Each ticket names the sections of this file it implements.
 
-**OCR (§15) is specified; only its inference runtime, models, text detection and line recognition are built.**
+**OCR (§15) is specified; only its inference runtime, models, text detection, line recognition, language merge and the PDF text layer are built; the scan flow does not call them yet.**
 
 ---
 

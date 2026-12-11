@@ -4,7 +4,6 @@ mod font;
 
 use std::{collections::BTreeMap, fs, io::Write, path::Path, time::Instant};
 
-use crate::ocr::Line;
 use anyhow::{Context, Result, ensure};
 use flate2::{Compression, write::ZlibEncoder};
 use jiff::ZonedDateTime;
@@ -18,8 +17,13 @@ use pdf_writer::{
 };
 
 use self::font::Font;
+use crate::ocr::Line;
 
 /// Writes the 8-bit BGR `pages`, in order, to a PDF at `path`.
+///
+/// `lines`, one list per page, are laid over the page as invisible text
+/// (§15.5). Their boxes are in pixels of the page's image as handed over
+/// here: a caller that read the page at a lower resolution scales them first.
 pub fn write(
     path: &Path,
     pages: &[Mat],
@@ -31,8 +35,6 @@ pub fn write(
         lines.is_none_or(|lines| lines.len() == pages.len()),
         "the text layer needs one list of lines per page"
     );
-    let font = Font::load()?;
-    let mut used = BTreeMap::new();
     ensure!(!pages.is_empty(), "a PDF needs at least one page");
     ensure!(dpi > 0, "the resolution must not be 0 dpi");
     ensure!(
@@ -43,6 +45,11 @@ pub fn write(
     );
 
     let started = Instant::now();
+    let font = match lines {
+        Some(lines) if lines.iter().any(|page| !page.is_empty()) => Some(Font::load()?),
+        _ => None,
+    };
+    let mut used = BTreeMap::new();
 
     let mut refs = (1..).map(Ref::new);
     let mut next = move || refs.next().expect("fewer than 2^31 objects");
@@ -51,10 +58,9 @@ pub fn write(
     let mut pdf = Pdf::new();
     pdf.catalog(catalog).pages(tree);
 
-    let font_id = next();
-    let font_ids = [next(), next(), next(), next()];
+    let font_id = font.as_ref().map(|_| next());
     let mut kids = Vec::with_capacity(pages.len());
-    for page in pages {
+    for (index, page) in pages.iter().enumerate() {
         let (page_id, image_id, content_id) = (next(), next(), next());
         kids.push(page_id);
         let (width, height) = (page.cols(), page.rows());
@@ -75,15 +81,17 @@ pub fn write(
         content.transform([width_pt, 0.0, 0.0, height_pt, 0.0, 0.0]);
         content.x_object(name);
         content.restore_state();
-        let page_lines = lines.map_or(&[][..], |lines| lines[kids.len() - 1].as_slice());
-        let texted = text_layer(
-            &mut content,
-            &font,
-            &mut used,
-            page_lines,
-            height_pt,
-            points,
-        );
+        let texted = match (&font, lines) {
+            (Some(font), Some(lines)) => text_layer(
+                &mut content,
+                font,
+                &mut used,
+                &lines[index],
+                height_pt,
+                points(1),
+            ),
+            _ => false,
+        };
         pdf.stream(content_id, &content.finish());
 
         let mut leaf = pdf.page(page_id);
@@ -92,14 +100,16 @@ pub fn write(
             .contents(content_id);
         let mut resources = leaf.resources();
         resources.x_objects().pair(name, image_id);
-        if texted {
+        if let (true, Some(font_id)) = (texted, font_id) {
             resources.fonts().pair(font::NAME, font_id);
         }
         resources.finish();
         leaf.finish();
     }
-    if !used.is_empty() {
-        font.write(&mut pdf, font_id, font_ids, &used)?;
+    if let (Some(font), Some(font_id)) = (&font, font_id)
+        && !used.is_empty()
+    {
+        font.write(&mut pdf, font_id, &mut next, &used)?;
     }
     let count = i32::try_from(kids.len()).context("too many pages")?;
     pdf.pages(tree).kids(kids).count(count);
@@ -119,30 +129,34 @@ pub fn write(
     Ok(())
 }
 
+/// §15.5: the font size as a fraction of the box height, and how far the
+/// baseline sits above the box's bottom, as one.
+const SIZE: f32 = 0.85;
+const BASELINE: f32 = 0.15;
+
 /// Adds `lines` to a page's content as invisible text (render mode 3): each
-/// at 0.85 × its box height, its baseline 0.15 × that height above the
+/// at `SIZE` × its box height, its baseline `BASELINE` × that height above the
 /// box's bottom, squeezed or stretched to the box's width. Boxes are in the
-/// pixels of the page's image; `points` converts them. Whether any was added.
+/// pixels of the page's image, `unit` points to the pixel. Whether any was added.
 fn text_layer(
     content: &mut Content,
     font: &Font,
     used: &mut BTreeMap<u16, char>,
     lines: &[Line],
     height_pt: f32,
-    points: impl Fn(i32) -> f32,
+    unit: f32,
 ) -> bool {
-    let unit = points(1);
     let mut any = false;
     for line in lines {
         let [left, top, right, bottom] = line.bbox.map(|pixels| pixels as f32 * unit);
         let (box_width, box_height) = (right - left, bottom - top);
         let run = font.run(&line.text, used);
-        let size = 0.85 * box_height;
+        let size = SIZE * box_height;
         let natural = run.width * size;
         if run.glyphs.is_empty() || !(box_width > 0.0 && natural > 0.0) {
             continue;
         }
-        let baseline = height_pt - bottom + 0.15 * box_height;
+        let baseline = height_pt - bottom + BASELINE * box_height;
         content
             .begin_text()
             .set_text_rendering_mode(TextRenderingMode::Invisible)

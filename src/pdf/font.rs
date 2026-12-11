@@ -59,19 +59,19 @@ impl Font {
         run
     }
 
-    /// Writes the font's objects: `font` is the one pages refer to, and
-    /// `ids` holds four more.
+    /// Writes the font's objects: `font` is the one pages refer to, `next`
+    /// gives the ids of the rest.
     pub fn write(
         &self,
         pdf: &mut Pdf,
         font: Ref,
-        ids: [Ref; 4],
+        mut next: impl FnMut() -> Ref,
         used: &BTreeMap<u16, char>,
     ) -> Result<()> {
-        let [descendant, descriptor, file, to_unicode] = ids;
+        let (descendant, descriptor, file, to_unicode) = (next(), next(), next(), next());
         let face = &self.face;
         let units = f32::from(face.units_per_em());
-        let per_mille = |value: i16| f32::from(value) * 1000.0 / units;
+        let per_mille = |value: f32| value * 1000.0 / units;
 
         let mut type0 = pdf.type0_font(font);
         type0.base_font(BASE_FONT);
@@ -93,10 +93,7 @@ impl Font {
         let mut widths = cid.widths();
         for &glyph in used.keys() {
             let advance = face.glyph_hor_advance(GlyphId(glyph)).unwrap_or(0);
-            widths.consecutive(
-                glyph,
-                [per_mille(i16::try_from(advance).unwrap_or(i16::MAX))],
-            );
+            widths.consecutive(glyph, [per_mille(f32::from(advance))]);
         }
         widths.finish();
         cid.finish();
@@ -107,15 +104,17 @@ impl Font {
             .name(BASE_FONT)
             .flags(FontFlags::NON_SYMBOLIC)
             .bbox(Rect::new(
-                per_mille(bounds.x_min),
-                per_mille(bounds.y_min),
-                per_mille(bounds.x_max),
-                per_mille(bounds.y_max),
+                per_mille(bounds.x_min.into()),
+                per_mille(bounds.y_min.into()),
+                per_mille(bounds.x_max.into()),
+                per_mille(bounds.y_max.into()),
             ))
             .italic_angle(0.0)
-            .ascent(per_mille(face.ascender()))
-            .descent(per_mille(face.descender()))
-            .cap_height(per_mille(face.capital_height().unwrap_or(face.ascender())))
+            .ascent(per_mille(face.ascender().into()))
+            .descent(per_mille(face.descender().into()))
+            .cap_height(per_mille(
+                face.capital_height().unwrap_or(face.ascender()).into(),
+            ))
             .stem_v(80.0)
             .font_file2(file);
         descriptor.finish();

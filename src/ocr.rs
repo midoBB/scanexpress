@@ -5,10 +5,10 @@
 mod detect;
 #[cfg_attr(not(test), allow(dead_code))] // Until ticket 21 (see `LINKED_RUN`).
 mod merge;
-
-pub use merge::Line;
 #[cfg_attr(not(test), allow(dead_code))] // Until ticket 21 (see `LINKED_RUN`).
 mod recognize;
+
+pub use merge::Line;
 
 use std::sync::{Mutex, PoisonError};
 
