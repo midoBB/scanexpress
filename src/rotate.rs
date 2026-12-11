@@ -414,6 +414,7 @@ mod tests {
             return;
         }
 
+        let _cores = fixtures::cores();
         let mut failures = Vec::new();
         for dir in dirs {
             let name = dir.file_name().unwrap().to_string_lossy().into_owned();

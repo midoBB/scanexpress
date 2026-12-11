@@ -1,6 +1,10 @@
 //! The private test fixtures of TRUTH.md §10.
 
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use opencv::{core::Mat, imgcodecs, prelude::*};
 
@@ -9,6 +13,13 @@ pub fn dir() -> PathBuf {
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/private"),
         PathBuf::from,
     )
+}
+
+/// Held by a test that keeps every core busy for long, and by one that times
+/// its work, so that the first does not fail the second.
+pub fn cores() -> MutexGuard<'static, ()> {
+    static CORES: Mutex<()> = Mutex::new(());
+    CORES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The fixture folders that hold every one of `files`, sorted. Empty when there

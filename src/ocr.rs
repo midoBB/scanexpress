@@ -1,5 +1,8 @@
 //! The OCR inference runtime and its embedded models (TRUTH.md §15.2, §15.3).
 
+#[cfg_attr(not(test), allow(dead_code))] // Until ticket 21 (see `LINKED_RUN`).
+mod detect;
+
 use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result};
