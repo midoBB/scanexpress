@@ -315,9 +315,10 @@ fn each_sheet_waits_for_enter_and_is_processed_while_the_next_is_fed() {
     );
     assert_eq!(app.screen, Screen::Building);
 
-    app.on_event(Event::Built(Ok("/inbox/scan.pdf".into())));
+    // Finishing closes the flow on its own; no Enter is waited for.
+    let effects = app.on_event(Event::Built(Ok("/inbox/scan.pdf".into())));
+    assert_eq!(effects, [Effect::Quit]);
     assert_eq!(app.screen, Screen::Done("/inbox/scan.pdf".into()));
-    assert_eq!(press(&mut app, KeyCode::Enter), [Effect::Quit]);
 }
 
 #[test]
@@ -334,8 +335,9 @@ fn a_page_whose_text_was_read_says_so_and_a_failure_is_kept_for_the_end() {
     assert_eq!(app.pages[0].status, Status::Read(Some(Rotation::None)));
 
     app.on_event(Event::NoTextLayer);
-    app.on_event(Event::Built(Ok("/inbox/scan.pdf".into())));
+    let effects = app.on_event(Event::Built(Ok("/inbox/scan.pdf".into())));
 
+    assert_eq!(effects, [Effect::Quit]);
     assert!(matches!(app.screen, Screen::Done(_)));
     assert!(app.no_text_layer);
 }
@@ -383,12 +385,12 @@ fn a_failure_is_shown_and_later_results_do_not_hide_it() {
         let mut app = scanning_started(2, false);
         press(&mut app, KeyCode::Enter);
 
-        assert!(app.on_event(failure).is_empty());
+        // A failure closes the flow on its own, and stays the result.
+        assert_eq!(app.on_event(failure), [Effect::Quit]);
         let effects = scanned(&mut app, &["page_001.png"]);
 
         assert!(effects.is_empty());
         assert_eq!(app.screen, Screen::Failed("feeder jammed".into()));
-        assert_eq!(press(&mut app, KeyCode::Enter), [Effect::Quit]);
     }
 }
 

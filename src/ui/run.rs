@@ -59,8 +59,14 @@ pub fn run(config: Config, config_path: PathBuf, select: bool) -> Result<()> {
     for event in results.try_iter() {
         app.on_event(event);
     }
+    let no_text_layer = app.no_text_layer;
     match app.screen {
-        Screen::Done(pdf) => println!("{}", pdf.display()),
+        Screen::Done(pdf) => {
+            println!("{}", pdf.display());
+            if no_text_layer {
+                println!("Text recognition failed: the PDF has no text layer (see the log).");
+            }
+        }
         Screen::Failed(reason) => return Err(anyhow!(reason)),
         screen => {
             if let Some(document) = &worker.document {

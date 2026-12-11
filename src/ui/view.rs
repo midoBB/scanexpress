@@ -123,16 +123,9 @@ fn prompt(app: &App, spinner: char) -> Vec<Line<'_>> {
                         .yellow(),
                 );
             }
-            lines.push(Line::default());
-            lines.push("Press Enter to exit.".into());
             lines
         }
-        Screen::Failed(reason) => {
-            let mut lines: Vec<Line> = reason.lines().map(|l| Line::from(l).red()).collect();
-            lines.push(Line::default());
-            lines.push("Press Enter to exit.".into());
-            lines
-        }
+        Screen::Failed(reason) => reason.lines().map(|l| Line::from(l).red()).collect(),
     }
 }
 

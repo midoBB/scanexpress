@@ -238,9 +238,6 @@ impl App {
                     sides: self.sides,
                 }];
             }
-            Screen::Done(_) | Screen::Failed(_) if key.code == KeyCode::Enter => {
-                return vec![Effect::Quit];
-            }
             _ => {}
         }
         Vec::new()
@@ -258,10 +255,7 @@ impl App {
                     selected: 0,
                 };
             }
-            Event::Listed(Err(reason)) => {
-                self.screen = Screen::Failed(reason);
-                return vec![Effect::Quit];
-            }
+            Event::Listed(Err(reason)) => return self.fail(reason),
             Event::Saved(result) => match result {
                 Ok(()) => self.screen = page_count_screen(),
                 Err(reason) => {
@@ -283,12 +277,22 @@ impl App {
                 }
             }
             Event::NoTextLayer => self.no_text_layer = true,
-            Event::Built(Ok(pdf)) => self.screen = Screen::Done(pdf),
+            Event::Built(Ok(pdf)) => {
+                self.screen = Screen::Done(pdf);
+                return vec![Effect::Quit];
+            }
             Event::SheetScanned(Err(reason))
             | Event::Built(Err(reason))
-            | Event::Failed(reason) => self.screen = Screen::Failed(reason),
+            | Event::Failed(reason) => return self.fail(reason),
         }
         Vec::new()
+    }
+
+    /// Shows the failure and ends the flow: the caller reports it on the
+    /// restored terminal.
+    fn fail(&mut self, reason: String) -> Vec<Effect> {
+        self.screen = Screen::Failed(reason);
+        vec![Effect::Quit]
     }
 
     /// Takes the pages of a scanned sheet and moves on.
