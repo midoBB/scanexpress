@@ -3,6 +3,8 @@
 mod font;
 // Wired in by the standalone OCR tickets (29 onward).
 #[allow(dead_code)]
+pub mod inspect;
+#[allow(dead_code)]
 mod layer;
 #[allow(dead_code)]
 pub mod update;

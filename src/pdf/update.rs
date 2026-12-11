@@ -20,9 +20,9 @@ use pdf_writer::{Chunk, Filter, Ref};
 use std::io::Write;
 
 /// "/Info" key: version and time of the layer.
-const MARKER: &str = "ScanExpressOCR";
+pub(super) const MARKER: &str = "ScanExpressOCR";
 /// "/Info" key: the length of the original file, where "strip" cuts.
-const BASE: &str = "ScanExpressOCRBase";
+pub(super) const BASE: &str = "ScanExpressOCRBase";
 
 /// A page's own geometry, as the page tree gives it (inherited values
 /// resolved). Boxes are as written, not normalised.
@@ -75,33 +75,13 @@ impl Update {
     /// Reads "original", refusing what cannot be extended safely: not a PDF,
     /// encrypted, damaged (MuPDF would have to repair it), or already marked.
     pub fn open(original: &[u8]) -> Result<Self> {
-        ensure!(
-            original.starts_with(b"%PDF-"),
-            "not a PDF: no header at byte 0"
-        );
-        let prev = last_startxref(original)?;
-        let doc = PdfDocument::from_bytes(original).context("unreadable PDF")?;
-        ensure!(
-            !doc.needs_password().unwrap_or(true),
-            "encrypted PDFs are not updated"
-        );
-        let trailer = doc.trailer()?;
-        ensure!(
-            trailer.get_dict("Encrypt")?.is_none(),
-            "encrypted PDFs are not updated"
-        );
-        let size = trailer
-            .get_dict("Size")?
-            .map(|size| size.as_int())
-            .transpose()?
-            .unwrap_or(0)
-            .max(0) as u32;
-        let next = size.max(doc.xref_len()? as u32);
-        ensure!(
-            trailer.get_dict("Root")?.is_some(),
-            "no /Root in the trailer"
-        );
-        let (pages, geometry) = read_pages(&doc)?;
+        let Parsed {
+            doc,
+            prev,
+            next,
+            pages,
+            geometry,
+        } = read(original)?;
         let update = Self {
             original: original.to_vec(),
             doc,
@@ -236,16 +216,90 @@ pub fn strip(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(bytes[..base].to_vec())
 }
 
+/// Why a file cannot be read as a PDF to extend (ticket 29 turns these into
+/// skip reasons; "Update::open" shows them as errors).
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Unfit {
+    #[error("not a PDF: no header at byte 0")]
+    NotPdf,
+    #[error("encrypted PDFs are not updated")]
+    Encrypted,
+    #[error("damaged or unreadable PDF: {0}")]
+    Damaged(String),
+}
+
+pub(super) struct Parsed {
+    pub doc: PdfDocument,
+    pub prev: usize,
+    pub next: u32,
+    pages: Vec<PageObject>,
+    geometry: Vec<Geometry>,
+}
+
+impl Parsed {
+    /// Each page's dictionary, in order.
+    pub fn page_dicts(&self) -> impl Iterator<Item = &PdfObject> {
+        self.pages.iter().map(|page| &page.dict)
+    }
+}
+
+/// The checks every update starts with, shared with "inspect".
+pub(super) fn read(original: &[u8]) -> Result<Parsed, Unfit> {
+    if !original.starts_with(b"%PDF-") {
+        return Err(Unfit::NotPdf);
+    }
+    read_inner(original).map_err(|e| match e.downcast::<Unfit>() {
+        Ok(unfit) => unfit,
+        Err(e) => Unfit::Damaged(format!("{e:#}")),
+    })
+}
+
+fn read_inner(original: &[u8]) -> Result<Parsed> {
+    let prev = last_startxref(original)?;
+    let doc = PdfDocument::from_bytes(original).context("unreadable PDF")?;
+    if doc.needs_password().unwrap_or(true) {
+        return Err(Unfit::Encrypted.into());
+    }
+    let trailer = doc.trailer()?;
+    if trailer.get_dict("Encrypt")?.is_some() {
+        return Err(Unfit::Encrypted.into());
+    }
+    let size = trailer
+        .get_dict("Size")?
+        .map(|size| size.as_int())
+        .transpose()?
+        .unwrap_or(0)
+        .max(0) as u32;
+    let next = size.max(doc.xref_len()? as u32);
+    ensure!(
+        trailer.get_dict("Root")?.is_some(),
+        "no /Root in the trailer"
+    );
+    let (pages, geometry) = read_pages(&doc)?;
+    Ok(Parsed {
+        doc,
+        prev,
+        next,
+        pages,
+        geometry,
+    })
+}
+
+/// An "/Info" entry of the newest trailer, resolved.
+pub(super) fn info_entry(doc: &PdfDocument, key: &str) -> Result<Option<PdfObject>> {
+    let trailer = doc.trailer()?;
+    let Some(info) = trailer.get_dict("Info")? else {
+        return Ok(None);
+    };
+    match deref(&info)? {
+        Some(info) if info.is_dict()? => info.get_dict(key).map_err(Into::into),
+        _ => Ok(None),
+    }
+}
+
 impl Update {
     fn info_value(&self, key: &str) -> Result<Option<PdfObject>> {
-        let trailer = self.doc.trailer()?;
-        let Some(info) = trailer.get_dict("Info")? else {
-            return Ok(None);
-        };
-        match deref(&info)? {
-            Some(info) if info.is_dict()? => info.get_dict(key).map_err(Into::into),
-            _ => Ok(None),
-        }
+        info_entry(&self.doc, key)
     }
 
     fn push(&mut self, number: u32, object: &[u8]) -> Result<()> {
@@ -465,7 +519,7 @@ fn rect(array: &PdfObject) -> Result<[f32; 4]> {
 }
 
 /// The object a reference points to; a direct object as itself; null as None.
-fn deref(object: &PdfObject) -> Result<Option<PdfObject>> {
+pub(super) fn deref(object: &PdfObject) -> Result<Option<PdfObject>> {
     let target = if object.is_indirect()? {
         object.resolve()?
     } else {
