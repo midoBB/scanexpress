@@ -1,7 +1,9 @@
 //! Lossless PDF writer (TRUTH.md §8) with an invisible text layer (§15.5).
 
 mod font;
-// Wired in by the standalone OCR tickets (28 onward).
+// Wired in by the standalone OCR tickets (29 onward).
+#[allow(dead_code)]
+mod layer;
 #[allow(dead_code)]
 pub mod update;
 
@@ -15,11 +17,12 @@ use opencv::{
     imgproc,
     prelude::*,
 };
-use pdf_writer::{
-    Content, Date, Filter, Finish, Name, Pdf, Rect, Ref, TextStr, types::TextRenderingMode,
-};
+use pdf_writer::{Content, Date, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
 
-use self::font::Font;
+use self::{
+    font::{Font, FontIds},
+    layer::{Placement, text_layer},
+};
 use crate::ocr::Line;
 
 /// Writes the 8-bit BGR `pages`, in order, to a PDF at `path`.
@@ -88,9 +91,10 @@ pub fn write(
             (Some(font), Some(lines)) => text_layer(
                 &mut content,
                 font,
+                font::NAME,
                 &mut used,
                 &lines[index],
-                height_pt,
+                &Placement::upright(height_pt),
                 points(1),
             ),
             _ => false,
@@ -112,7 +116,7 @@ pub fn write(
     if let (Some(font), Some(font_id)) = (&font, font_id)
         && !used.is_empty()
     {
-        font.write(&mut pdf, font_id, &mut next, &used)?;
+        font.write(&mut pdf, &FontIds::new(font_id, &mut next), &used)?;
     }
     let count = i32::try_from(kids.len()).context("too many pages")?;
     pdf.pages(tree).kids(kids).count(count);
@@ -130,47 +134,6 @@ pub fn write(
         "pdf"
     );
     Ok(())
-}
-
-/// §15.5: the font size as a fraction of the box height, and how far the
-/// baseline sits above the box's bottom, as one.
-const SIZE: f32 = 0.85;
-const BASELINE: f32 = 0.15;
-
-/// Adds `lines` to a page's content as invisible text (render mode 3): each
-/// at `SIZE` × its box height, its baseline `BASELINE` × that height above the
-/// box's bottom, squeezed or stretched to the box's width. Boxes are in the
-/// pixels of the page's image, `unit` points to the pixel. Whether any was added.
-fn text_layer(
-    content: &mut Content,
-    font: &Font,
-    used: &mut BTreeMap<u16, char>,
-    lines: &[Line],
-    height_pt: f32,
-    unit: f32,
-) -> bool {
-    let mut any = false;
-    for line in lines {
-        let [left, top, right, bottom] = line.bbox.map(|pixels| pixels as f32 * unit);
-        let (box_width, box_height) = (right - left, bottom - top);
-        let run = font.run(&line.text, used);
-        let size = SIZE * box_height;
-        let natural = run.width * size;
-        if run.glyphs.is_empty() || !(box_width > 0.0 && natural > 0.0) {
-            continue;
-        }
-        let baseline = height_pt - bottom + BASELINE * box_height;
-        content
-            .begin_text()
-            .set_text_rendering_mode(TextRenderingMode::Invisible)
-            .set_font(font::NAME, size)
-            .set_horizontal_scaling(box_width / natural * 100.0)
-            .set_text_matrix([1.0, 0.0, 0.0, 1.0, left, baseline])
-            .show(pdf_writer::Str(&run.glyphs))
-            .end_text();
-        any = true;
-    }
-    any
 }
 
 /// The local time of `time`, with its offset from UTC.
