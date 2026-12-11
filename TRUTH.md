@@ -187,7 +187,7 @@ images:
 scan:
   resolution: 300               # optional, new
 ocr:                            # optional (§15)
-  enabled: true                 # default true once §15.8 passes (ticket 22); false until then
+  enabled: true                 # default true (§15.8 passed, ticket 22)
   languages: [fr, ar]           # default, in order of preference
 ```
 

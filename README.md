@@ -9,7 +9,8 @@ that driver's.
 
 Each page is turned upright, its paper whitened and its ink sharpened, and then
 stored losslessly in the PDF. Everything runs on your machine: there is no
-network access, and no OCR or text layer.
+network access. Each page also gets an invisible text layer, French and
+Arabic, read by OCR on your machine (see [Text layer](#text-layer)).
 
 ## Requirements
 
@@ -107,6 +108,9 @@ images:
   folder: /var/tmp/scanexpress   # optional, default ~/.cache/scanexpress
 scan:
   resolution: 300                # optional, in dpi, default 300
+ocr:
+  enabled: true                  # optional, default true; false for no text layer
+  languages: [fr, ar]            # optional, in order of preference
 ```
 
 `scanner` and `save` are written for you. Config files from earlier versions
@@ -146,6 +150,18 @@ Two limitations:
 
 - A fold that crosses a large coloured area stays visible as a darker band.
 - Very faint pencil may lighten.
+
+### Text layer
+
+Each page is read after it is enhanced, and the text is laid over the page
+image, invisible, so the PDF can be searched and selected. The image itself is
+unchanged. It reads French and Arabic with PaddleOCR models built into the
+binary, on 6 CPU threads, with no network access. Expect several seconds per
+page. Handwriting and typewriter print read poorly, and numbers inside Arabic
+lines are often missing.
+
+If reading fails, the PDF is written without a text layer, you are told, and the
+scan is kept. Set `ocr.enabled: false` to turn it off.
 
 ## Development
 

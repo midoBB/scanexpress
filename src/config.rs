@@ -114,8 +114,8 @@ impl Config {
             .context("scan.resolution must be a positive number")
     }
 
-    /// Whether pages are read for a text layer (§15). Off until ticket 22 turns
-    /// it on by default.
+    /// Whether pages are read for a text layer (§15). On unless `ocr.enabled`
+    /// is false.
     pub fn ocr_enabled(&self) -> bool {
         self.explicit_ocr().ok().is_some_and(|(enabled, _)| enabled)
     }
@@ -136,7 +136,7 @@ impl Config {
                 .filter(|v| !v.is_null())
         };
         let enabled = match value("enabled") {
-            None => false,
+            None => true,
             Some(v) => v.as_bool().context("ocr.enabled must be true or false")?,
         };
         let Some(codes) = value("languages") else {
@@ -257,11 +257,13 @@ scanner:
     }
 
     #[test]
-    fn ocr_is_off_until_enabled_and_reads_french_then_arabic() {
+    fn ocr_is_on_by_default_and_reads_french_then_arabic() {
         let (_dir, path) = config_file(GO_FILE);
         let config = Config::load(&path).unwrap();
-        assert!(!config.ocr_enabled());
+        assert!(config.ocr_enabled());
         assert_eq!(config.ocr_languages(), [Model::French, Model::Arabic]);
+        let (_dir, path) = config_file("ocr:\n  enabled: false\n");
+        assert!(!Config::load(&path).unwrap().ocr_enabled());
     }
 
     #[test]
