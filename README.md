@@ -22,7 +22,7 @@ Arabic, read by OCR on your machine (see [Text layer](#text-layer)).
 To build from source, also:
 
 - Rust stable, pinned in `mise.toml` (`mise install`)
-- clang and libclang, used to generate the OpenCV bindings
+- clang and libclang, used to generate the OpenCV and MuPDF bindings (MuPDF itself is compiled from source and linked in)
 - network access on the first build: a prebuilt ONNX Runtime is downloaded from
   `cdn.pyke.io`, checked and cached in `~/.cache/ort.pyke.io`. It is linked into
   the binary, so it adds nothing to install at run time

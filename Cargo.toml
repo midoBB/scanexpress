@@ -10,7 +10,10 @@ crossterm = "0.29.0"
 directories = "6.0.0"
 flate2 = "1.1.11"
 jiff = "1.1.1"
-opencv = { version = "0.102.0", default-features = false, features = ["imgproc", "imgcodecs", "dnn"] }
+# Pages only: no JS, HTML, EPUB, Tesseract or system-font scanning (ticket 26).
+mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts"] }
+opencv = { version = "0.102.0", default-features = false, # clang-runtime: mupdf-sys's bindgen loads libclang at run time, and cargo unifies the feature, so opencv must load it too.
+features = ["imgproc", "imgcodecs", "dnn", "clang-runtime"] }
 # Pinned exactly: release candidates break their API (TRUTH.md §15.2).
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
 pdf-writer = "0.15.0"

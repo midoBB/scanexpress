@@ -206,6 +206,7 @@ OCR resolution (200 dpi) and thread count are constants, not config keys.
 
 - Rust stable, pinned in `mise.toml`. Linux only.
 - OpenCV is linked dynamically; README lists the system packages (`libopencv-dev`, `clang`/`libclang` for the bindings).
+- MuPDF (crate `mupdf`, §16) is compiled from the vendored source by `mupdf-sys` and linked statically: about 1.5 minutes on 6 cores and about 9 MB more binary, no system package beyond `clang`/`libclang`. Only the `base14-fonts` feature is on (no JS, HTML, EPUB, Tesseract). `mupdf-sys`'s bindgen loads libclang at run time, so `opencv` has `clang-runtime` on (cargo unifies the feature; without it the OpenCV build panics). It is AGPL-3.0, so the distributed binary is too (`licenses/`).
 - ONNX Runtime is linked statically (§15.2). The first build downloads it; its licences are in `licenses/` and published with each release.
 - **Binary size:** 187 MB (release build, not stripped; 180 MB stripped), of which the OCR models are 147 MB. It was 12 MB with the orientation model alone.
 - A release build peaks at about 2.4 GB of memory in one compiler process, with the models embedded. On a machine short of memory, limit the jobs (`CARGO_BUILD_JOBS=2`).
@@ -330,5 +331,5 @@ The OCR itself is §15.4–§15.7: same models, same merge, same text layer, sam
 One line per file (`done`, `skipped: reason`, `failed: error`), then a total. Exit 1 if any file failed, else 0. A failing file never stops the others. `--dry-run` lists go or skipped, and writes nothing. Models load only when a file needs OCR. Log time and line count per page, never text (§13).
 
 ### 16.4 Open
-- [open] Page renderer (ticket 26): direct image read for single-image pages, a renderer for the rest; the choice, and what it adds to §14, are the user's.
+- Page renderer (ticket 26, decided by the user 2026-12-11): the `mupdf` crate renders every page, at 200 dpi by default (config). No direct image read, no subprocess. At the stored dpi it returns the scanner's pixels exactly; measurements in `docs/pdf-page-rendering.md`. It adds MuPDF, compiled from vendored source and linked statically (§14), and makes the distributed binary AGPL-3.0 (`licenses/`).
 - [open] Acceptance (ticket 33): fixtures as image-only PDFs give at least the `text.txt` strings of the script's output, losses listed and approved; the user's trial on a copy of the inbox.
