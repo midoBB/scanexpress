@@ -11,6 +11,10 @@ use opencv::{
 /// PP-LCNet document orientation classifier (`models/README.md`).
 const MODEL: &[u8] = include_bytes!("../models/doc_orientation.onnx");
 
+/// Strokes at least this long (in pixels, at the size the axis is read at) are
+/// form rules, not text.
+const RULE: i32 = 40;
+
 /// Under this confidence a page is left as scanned. The classifier tops out near
 /// 0.93, and gives at least 0.89 on every fixture in every orientation.
 const MIN_CONFIDENCE: f32 = 0.8;
@@ -98,9 +102,6 @@ fn text_axis(page: &Mat) -> opencv::Result<Option<Axis>> {
     const SIDE: i32 = 1000;
     /// Part of each side ignored: shadows, torn edges, feed holes.
     const MARGIN: f64 = 0.05;
-    /// Strokes at least this long are form rules, not text (see also
-    /// [`remove_long_strokes`]).
-    const RULE: i32 = 40;
     /// A pixel is ink if it is this much darker than the mean of the square of
     /// this side around it.
     const NEIGHBOURHOOD: i32 = 31;
@@ -171,6 +172,7 @@ fn text_axis(page: &Mat) -> opencv::Result<Option<Axis>> {
     // Tile by tile, so that neither the layout of the page (a block of print
     // between blank margins) nor a slight tilt, which smears the lines across a
     // whole page but not across a tile, swamps the lines themselves.
+    // Partial tiles at the right and bottom edges are left out.
     let (mut rows, mut columns) = (0.0, 0.0);
     for ty in 0..text.rows() / TILE {
         for tx in 0..text.cols() / TILE {
@@ -191,9 +193,8 @@ fn text_axis(page: &Mat) -> opencv::Result<Option<Axis>> {
 /// Clears the connected strokes that are long and thin in either direction:
 /// form rules that bend or tilt, which the straight kernels above miss.
 fn remove_long_strokes(ink: &mut Mat) -> opencv::Result<()> {
-    /// Strokes whose longer side is at least this many pixels...
-    const LONG: i32 = 40;
-    /// ...and at least this many times their shorter side.
+    /// Strokes whose longer side is at least [`RULE`] pixels and at least this
+    /// many times their shorter side.
     const THIN: i32 = 8;
 
     let mut labels = Mat::default();
@@ -211,8 +212,8 @@ fn remove_long_strokes(ink: &mut Mat) -> opencv::Result<()> {
     for label in 1..count {
         let width = *stats.at_2d::<i32>(label, imgproc::CC_STAT_WIDTH)?;
         let height = *stats.at_2d::<i32>(label, imgproc::CC_STAT_HEIGHT)?;
-        is_rule[label as usize] =
-            width.max(height) >= LONG && width.max(height) >= THIN * width.min(height);
+        let (long, short) = (width.max(height), width.min(height));
+        is_rule[label as usize] = long >= RULE && long >= THIN * short;
     }
     let labels = labels.data_typed::<i32>()?;
     for (pixel, &label) in ink.data_bytes_mut()?.iter_mut().zip(labels) {
