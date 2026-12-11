@@ -162,7 +162,7 @@ Real scans of personal documents. **They must never be committed** (public repo)
 - Text detection adds `det_input.png` (`v2_ref.png` upright, at 200 dpi) and `det_boxes.txt` (PaddleOCR's boxes on it), both written by `scripts/make-detection-ref.py`, which needs PaddleOCR 3.7.0.
 - Line recognition adds, from `scripts/make-recognition-ref.py` (same needs): `rec_crops.txt` (size of PaddleOCR's crop of each box), `rec_crop_NNN.png` (the crops), `rec_fr.txt` and `rec_ar.txt` (what each box says, as French and as Arabic, in reading order; one line per box of `det_boxes.txt`).
 - Acceptance (§15.8) adds `script.pdf` and `script.txt`: the page upright as an image-only PDF, run through the inbox-ocr script on a copy, and what `pdftotext` gives for it. Written by `scripts/make-acceptance-ref.py` (the script's own Python environment); `--no-backup`, copies only.
-- OCR adds, per fixture, `text.txt`: strings that must be found in the output (amounts, dates, references, names; French and Arabic). One string per line under `# printed` or `# handwritten`; other `#` lines are comments. Matching ignores spaces, tatweel and vowel marks, applies Unicode NFKC, and treats curly and straight quotes alike. The strings are transcribed from the scan by eye, never from OCR output.
+- OCR adds, per fixture, `text.txt`: strings that must be found in the output (amounts, dates, references, names; French and Arabic). One string per line under `# printed` or `# handwritten`; other `#` lines are comments. Matching ignores spaces, tatweel and vowel marks, applies Unicode NFKC, and treats curly and straight quotes alike. A string must lie within one line of `pdftotext`'s output. The strings are transcribed from the scan by eye, never from OCR output.
 
 ## 11. Future candidates (not scheduled)
 
@@ -187,7 +187,7 @@ images:
 scan:
   resolution: 300               # optional, new
 ocr:                            # optional (§15)
-  enabled: true                 # default true (§15.8 passed, ticket 22)
+  enabled: true                 # default true (ticket 22; the Arabic hand check and the real-document approval of §15.8 are still the user's)
   languages: [fr, ar]           # default, in order of preference
 ```
 

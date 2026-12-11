@@ -125,6 +125,10 @@ fn the_text_layer_yields_as_many_strings_as_the_script() {
         eprintln!("skipped: no fixtures");
         return;
     }
+    if Command::new("pdftotext").arg("-v").output().is_err() {
+        eprintln!("skipped: pdftotext is not installed");
+        return;
+    }
     let mut engine = Engine::new(vec![Model::French, Model::Arabic]);
     let scanned = "2026-12-11T12:00:00+01:00[+01:00]".parse().unwrap();
     let scratch = tempfile::tempdir().unwrap();

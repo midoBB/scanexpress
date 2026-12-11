@@ -87,7 +87,13 @@ def main() -> None:
         f for f in fixtures.iterdir() if (f / "v2_ref.png").is_file() and (f / "text.txt").is_file()
     )
     scratch = Path(tempfile.mkdtemp(prefix="acceptance-"))
-    # Beside the originals' folder is never used: --no-backup, copies only.
+    try:
+        run(folders, scratch)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def run(folders: list, scratch: Path) -> None:
     for folder in folders:
         page = cv2.imread(str(folder / "v2_ref.png"), cv2.IMREAD_COLOR)
         rotation = ROTATIONS[turn(folder)]
@@ -105,7 +111,6 @@ def main() -> None:
         (folder / "script.pdf").write_bytes(pdf.read_bytes())
         (folder / "script.txt").write_bytes(text)
         print(f"{folder.name}: {len(text.decode().splitlines())} lines")
-    shutil.rmtree(scratch)
 
 
 if __name__ == "__main__":
