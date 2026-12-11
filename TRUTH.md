@@ -6,7 +6,7 @@ The old Go implementation was removed at cut-over (ticket 14); it remains in the
 
 Work is split into tickets under [`tickets/`](tickets/). Each ticket names the sections of this file it implements.
 
-**OCR (§15) is specified but not built.**
+**OCR (§15) is specified; only its inference runtime and models are built.**
 
 ---
 
@@ -202,6 +202,9 @@ OCR resolution (200 dpi) and thread count are constants, not config keys.
 
 - Rust stable, pinned in `mise.toml`. Linux only.
 - OpenCV is linked dynamically; README lists the system packages (`libopencv-dev`, `clang`/`libclang` for the bindings).
+- ONNX Runtime is linked statically (§15.2). The first build downloads it; its licences are in `licenses/` and published with each release.
+- **Binary size:** 187 MB (release build, not stripped; 180 MB stripped), of which the OCR models are 147 MB. It was 12 MB with the orientation model alone. Until ticket 21 calls the OCR code, a `#[used]` reference keeps it and the models linked, so releases are built and start-checked as they will ship.
+- A release build peaks at about 2.4 GB of memory in one compiler process, with the models embedded. On a machine short of memory, limit the jobs (`CARGO_BUILD_JOBS=2`).
 - **One release target only: `x86_64-unknown-linux-gnu` (Linux x64, glibc).** No ARM of any kind, no musl.
   - Why glibc over musl: OpenCV is a large C++ library, and the binary links it dynamically from the system packages. Distribution OpenCV packages are built against glibc; a musl build would need OpenCV and its C++ runtime built from source and linked statically, for no gain on the machines this runs on.
 - `cargo fmt --check`, `cargo clippy -D warnings` and `cargo test` gate every change.
@@ -231,8 +234,12 @@ Measured on 2026-12-10 with the official ONNX files, dummy input, release builds
 
 The last row was added by ticket 15, which reran the three chosen models (§15.3) on `ort` 2.0.0-rc.10 with 6 threads: output shapes as expected (18710 and 749 classes), 540, 25 and 5 ms (a separate run, so not comparable with the timings above).
 
-- `ort` links ONNX Runtime statically (no new runtime package). Its default `download-binaries` feature fetches a prebuilt library at build time.
-- `ort` has no stable 2.0 release (latest: 2.0.0-rc.15).
+- `ort` links ONNX Runtime statically (no new runtime package). Its `download-binaries` feature fetches a prebuilt library at build time, which needs a CPU with AVX2 to run.
+- `ort` has no stable 2.0 release. **Pinned: `=2.0.0-rc.15`** (ONNX Runtime 1.31.0), the latest when ticket 16 was done.
+
+Rerun by ticket 16 on the pinned version (2026-12-11, same machine, release build, 6 threads, dummy input, median of 7 runs): the three chosen models load and run, with the expected output shapes, in 466 ms (detection, 960×704), 25 ms (French, 48×320) and 9 ms (Arabic). Loading adds 0.1 to 0.25 s per model, once.
+
+**No network (D4):** ONNX Runtime can be built with a telemetry sender on Linux from 1.30 on. The library downloaded for 1.31.0 has none (no HTTP or TLS code, no socket or name lookup calls), telemetry is also switched off in code, and no network system call was seen while the models ran. Check this again at every `ort` upgrade.
 
 ### 15.3 Models
 **Best quality wins; size and speed do not decide** (§1). Official `PaddlePaddle/*_onnx` repositories on Hugging Face, unmodified, committed under `models/`. Provenance, SHA-256 and licence go in `models/README.md`.
@@ -283,7 +290,7 @@ No text-line orientation, no unwarping: pages are already upright (§7). A page 
 If OCR fails (error or panic) on any page, the PDF is written **without any text layer**, the user is told, and the error is logged. Placement (§9) goes on as usual.
 
 ### 15.7 Resource use
-OCR runs on the CPU with a fixed, bounded number of threads.
+OCR runs on the CPU with a fixed, bounded number of threads: one pool of 6, shared by the models.
 
 ### 15.8 Acceptance
 On the fixtures, ScanExpress's output yields to `pdftotext` at least as many `text.txt` strings overall as the script's output. Every string the script's yields and ScanExpress's does not is listed, and the user approves the list. Arabic selection and search are checked by hand in a PDF viewer. OCR is on by default once this passes.

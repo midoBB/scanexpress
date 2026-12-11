@@ -3,6 +3,7 @@ mod enhance;
 #[cfg(test)]
 mod fixtures;
 mod log;
+mod ocr;
 mod output;
 mod pdf;
 mod rotate;

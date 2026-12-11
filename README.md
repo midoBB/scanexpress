@@ -13,7 +13,7 @@ network access, and no OCR or text layer.
 
 ## Requirements
 
-- Linux on x86_64
+- Linux on x86_64, on a CPU with AVX2 (ONNX Runtime needs it)
 - `scanimage` (package `sane-utils`)
 - Brother's `brscan5` driver for the DS-740D
 - OpenCV 4
@@ -22,6 +22,9 @@ To build from source, also:
 
 - Rust stable, pinned in `mise.toml` (`mise install`)
 - clang and libclang, used to generate the OpenCV bindings
+- network access on the first build: a prebuilt ONNX Runtime is downloaded from
+  `cdn.pyke.io`, checked and cached in `~/.cache/ort.pyke.io`. It is linked into
+  the binary, so it adds nothing to install at run time
 
 ```bash
 sudo apt install sane-utils libopencv-dev clang libclang-dev
@@ -169,4 +172,6 @@ cargo test --release reference -- --nocapture
 
 ## License
 
-See [`LICENSE.md`](LICENSE.md).
+See [`LICENSE.md`](LICENSE.md). The binary also holds ONNX Runtime and some
+models, under their own licences: [`licenses/`](licenses/README.md) and
+[`models/`](models/README.md).

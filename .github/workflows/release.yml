@@ -32,6 +32,7 @@ jobs:
         with:
           install_args: rust
 
+      # ort-sys downloads a prebuilt ONNX Runtime here, and it is linked in.
       - name: Build
         run: |
           cargo build --release --locked --target x86_64-unknown-linux-gnu
@@ -47,15 +48,18 @@ jobs:
             /scanexpress --version
           '
 
-      # models/ goes with the binary because the orientation model is embedded
-      # in it (Apache-2.0). A tag with a hyphen, such as v2.0.0-rc.1, is a
-      # prerelease and does not become the latest release.
+      # The licences go with the binary because the models are embedded in it
+      # (Apache-2.0) and ONNX Runtime is linked into it. Asset names are flat,
+      # so the two READMEs are renamed. A tag with a hyphen, such as
+      # v2.0.0-rc.1, is a prerelease and does not become the latest release.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           prerelease=
           case "$GITHUB_REF_NAME" in *-*) prerelease=--prerelease ;; esac
+          cp models/README.md models.md
+          cp licenses/README.md licenses.md
           gh release create "$GITHUB_REF_NAME" \
-            "$ASSET" models/README.md models/LICENSE-APACHE-2.0.txt \
+            "$ASSET" models.md models/LICENSE-APACHE-2.0.txt licenses.md licenses/*.txt \
             --verify-tag --generate-notes $prerelease
