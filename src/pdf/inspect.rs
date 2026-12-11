@@ -104,11 +104,15 @@ fn decide(path: &Path, now: SystemTime, redo: bool) -> Result<(), Reason> {
     })?;
 
     if !redo {
-        let has = |key| info_entry(&parsed.doc, key).map_or(true, |entry| entry.is_some());
-        if has(MARKER) || has(BASE) {
+        let has = |key| -> Result<bool, Reason> {
+            info_entry(&parsed.doc, key)
+                .map(|entry| entry.is_some())
+                .map_err(|_| Reason::Damaged)
+        };
+        if has(MARKER)? || has(BASE)? {
             return Err(Reason::DoneByScanExpress);
         }
-        if has(INBOX) || has(INBOX_BASE) {
+        if has(INBOX)? || has(INBOX_BASE)? {
             return Err(Reason::DoneByInboxOcr);
         }
     }
@@ -176,6 +180,7 @@ fn is_signed(doc: &mupdf::pdf::PdfDocument) -> anyhow::Result<bool> {
 }
 
 const MAX_FIELDS: usize = 100_000;
+const MAX_FIELD_DEPTH: usize = 32;
 
 fn array_items(array: Option<&PdfObject>) -> anyhow::Result<Vec<PdfObject>> {
     let Some(array) = array.filter(|a| a.is_array().unwrap_or(false)) else {
@@ -197,9 +202,9 @@ fn field_is_signature(
     budget: &mut usize,
 ) -> anyhow::Result<bool> {
     *budget = budget.saturating_sub(1);
-    if *budget == 0 || depth > 32 {
-        // Too much to read: do not touch it.
-        return Ok(true);
+    if *budget == 0 || depth > MAX_FIELD_DEPTH {
+        // Too much to read to be sure: not a PDF to write into.
+        anyhow::bail!("the form is too large to read");
     }
     if field.is_indirect()? && !seen.insert(field.as_indirect()?) {
         return Ok(false);
