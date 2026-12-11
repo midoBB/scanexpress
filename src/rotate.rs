@@ -89,21 +89,27 @@ impl Axis {
     }
 }
 
-/// Compares the row and column projection profiles of the print: across text
-/// lines the profile swings between ink and gaps, along them it is flat.
+/// Compares the row and column projection profiles of the print, tile by tile:
+/// across text lines the profile swings between ink and gaps, along them it is
+/// flat.
 /// `None` when there is too little print or neither direction stands out.
 fn text_axis(page: &Mat) -> opencv::Result<Option<Axis>> {
     /// Long side of the page the profiles are taken on.
     const SIDE: i32 = 1000;
     /// Part of each side ignored: shadows, torn edges, feed holes.
     const MARGIN: f64 = 0.05;
-    /// Strokes at least this long are form rules, not text.
+    /// Strokes at least this long are form rules, not text (see also
+    /// [`remove_long_strokes`]).
     const RULE: i32 = 40;
     /// A pixel is ink if it is this much darker than the mean of the square of
     /// this side around it.
     const NEIGHBOURHOOD: i32 = 31;
     const DARKER_BY: f64 = 15.0;
-    const MIN_INK: f64 = 0.005;
+    /// A page with less ink than this has too little print to tell: the profiles
+    /// of a few words and some rules are noise. Whole fixtures have 5% or more.
+    const MIN_INK: f64 = 0.02;
+    /// Side of the tiles the profiles are taken on.
+    const TILE: i32 = 100;
     const MIN_RATIO: f64 = 1.5;
 
     let scale = f64::from(SIDE) / f64::from(page.cols().max(page.rows()));
@@ -157,11 +163,22 @@ fn text_axis(page: &Mat) -> opencv::Result<Option<Axis>> {
         text = rest;
     }
 
+    remove_long_strokes(&mut text)?;
+
     if core::mean(&text, &core::no_array())?[0] < MIN_INK * 255.0 {
         return Ok(None);
     }
-    let rows = profile_variance(&text, 1)?;
-    let columns = profile_variance(&text, 0)?;
+    // Tile by tile, so that neither the layout of the page (a block of print
+    // between blank margins) nor a slight tilt, which smears the lines across a
+    // whole page but not across a tile, swamps the lines themselves.
+    let (mut rows, mut columns) = (0.0, 0.0);
+    for ty in 0..text.rows() / TILE {
+        for tx in 0..text.cols() / TILE {
+            let part = Mat::roi(&text, Rect::new(tx * TILE, ty * TILE, TILE, TILE))?;
+            rows += profile_variance(&part, 1)?;
+            columns += profile_variance(&part, 0)?;
+        }
+    }
     Ok(if rows > MIN_RATIO * columns {
         Some(Axis::Horizontal)
     } else if columns > MIN_RATIO * rows {
@@ -171,8 +188,43 @@ fn text_axis(page: &Mat) -> opencv::Result<Option<Axis>> {
     })
 }
 
+/// Clears the connected strokes that are long and thin in either direction:
+/// form rules that bend or tilt, which the straight kernels above miss.
+fn remove_long_strokes(ink: &mut Mat) -> opencv::Result<()> {
+    /// Strokes whose longer side is at least this many pixels...
+    const LONG: i32 = 40;
+    /// ...and at least this many times their shorter side.
+    const THIN: i32 = 8;
+
+    let mut labels = Mat::default();
+    let mut stats = Mat::default();
+    let mut centroids = Mat::default();
+    let count = imgproc::connected_components_with_stats(
+        ink,
+        &mut labels,
+        &mut stats,
+        &mut centroids,
+        8,
+        core::CV_32S,
+    )?;
+    let mut is_rule = vec![false; count as usize];
+    for label in 1..count {
+        let width = *stats.at_2d::<i32>(label, imgproc::CC_STAT_WIDTH)?;
+        let height = *stats.at_2d::<i32>(label, imgproc::CC_STAT_HEIGHT)?;
+        is_rule[label as usize] =
+            width.max(height) >= LONG && width.max(height) >= THIN * width.min(height);
+    }
+    let labels = labels.data_typed::<i32>()?;
+    for (pixel, &label) in ink.data_bytes_mut()?.iter_mut().zip(labels) {
+        if is_rule[label as usize] {
+            *pixel = 0;
+        }
+    }
+    Ok(())
+}
+
 /// The variance of the page averaged into one column (`dim` 1) or row (0).
-fn profile_variance(mask: &Mat, dim: i32) -> opencv::Result<f64> {
+fn profile_variance(mask: &impl core::ToInputArray, dim: i32) -> opencv::Result<f64> {
     let mut profile = Mat::default();
     core::reduce(mask, &mut profile, dim, core::REDUCE_AVG, core::CV_32F)?;
     let mut mean = Mat::default();

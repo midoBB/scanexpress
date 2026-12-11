@@ -14,9 +14,6 @@ use crate::{fixtures, pdf, rotate};
 
 const DPI: u32 = 300;
 
-/// The clockwise turn of fixtures that have no expected.toml yet (ticket 24).
-const TURNS: [(&str, i32); 2] = [("doc-e", 0), ("doc-f", 180)];
-
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Printed,
@@ -78,21 +75,13 @@ fn pdftotext(pdf: &Path) -> Option<String> {
 
 fn upright(folder: &Path) -> Mat {
     let page = fixtures::read(folder.join("v2_ref.png"));
-    let turn = match fs::read_to_string(folder.join("expected.toml")) {
-        Ok(toml) => toml
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("rotation"))
-            .and_then(|l| l.trim().strip_prefix('='))
-            .map(|n| n.trim().parse().expect("a whole number of degrees"))
-            .expect("a rotation in expected.toml"),
-        Err(_) => {
-            TURNS
-                .iter()
-                .find(|(name, _)| folder.file_name().is_some_and(|n| n == *name))
-                .expect("a turn in TURNS")
-                .1
-        }
-    };
+    let turn: i32 = fs::read_to_string(folder.join("expected.toml"))
+        .expect("an expected.toml")
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("rotation"))
+        .and_then(|l| l.trim().strip_prefix('='))
+        .map(|n| n.trim().parse().expect("a whole number of degrees"))
+        .expect("a rotation in expected.toml");
     let rotation = match turn {
         0 => rotate::Rotation::None,
         90 => rotate::Rotation::Cw90,

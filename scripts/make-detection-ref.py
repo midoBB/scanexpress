@@ -11,7 +11,6 @@ holding PaddleOCR 3.7.0, the PP-OCRv6_medium_det model already downloaded:
 
 import os
 import re
-import sys
 from pathlib import Path
 
 os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
@@ -19,8 +18,6 @@ os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 import cv2
 from paddleocr import PaddleOCR
 
-# Fixtures with no expected.toml yet (ticket 24): the clockwise turn each needs.
-TURNS = {"doc-e": 0, "doc-f": 180}
 ROTATIONS = {
     90: cv2.ROTATE_90_CLOCKWISE,
     180: cv2.ROTATE_180,
@@ -29,12 +26,8 @@ ROTATIONS = {
 
 
 def turn(folder: Path) -> int:
-    expected = folder / "expected.toml"
-    if expected.is_file():
-        return int(re.search(r"(?m)^\s*rotation\s*=\s*(\d+)", expected.read_text())[1])
-    if folder.name not in TURNS:
-        sys.exit(f"{folder}: no expected.toml, and no turn in TURNS")
-    return TURNS[folder.name]
+    expected = (folder / "expected.toml").read_text()
+    return int(re.search(r"(?m)^\s*rotation\s*=\s*(\d+)", expected)[1])
 
 
 def main() -> None:

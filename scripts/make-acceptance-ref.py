@@ -27,8 +27,6 @@ import cv2
 SCRIPT = Path.home() / "inbox-ocr/inbox_ocr.py"
 DPI = 300
 
-# Fixtures with no expected.toml yet (ticket 24): the clockwise turn each needs.
-TURNS = {"doc-e": 0, "doc-f": 180}
 ROTATIONS = {
     0: None,
     90: cv2.ROTATE_90_CLOCKWISE,
@@ -38,12 +36,8 @@ ROTATIONS = {
 
 
 def turn(folder: Path) -> int:
-    expected = folder / "expected.toml"
-    if expected.is_file():
-        return int(re.search(r"(?m)^\s*rotation\s*=\s*(\d+)", expected.read_text())[1])
-    if folder.name not in TURNS:
-        sys.exit(f"{folder}: no expected.toml, and no turn in TURNS")
-    return TURNS[folder.name]
+    expected = (folder / "expected.toml").read_text()
+    return int(re.search(r"(?m)^\s*rotation\s*=\s*(\d+)", expected)[1])
 
 
 def image_pdf(page) -> bytes:
