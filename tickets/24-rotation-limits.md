@@ -9,6 +9,7 @@ Two documents added in ticket 15 fail the rotation tests:
 
 ## Tasks
 - Restore `expected.toml` for both fixtures (document E: 0; document F: 180, fed upside down) and reproduce.
+- Then drop `TURNS` from `scripts/make-detection-ref.py`, which stands in for the two files (ticket 17).
 - Find which step vetoes or misleads (axis, cropped view, squeezed view).
 - Fix without turning any piece of the other fixtures wrong. If a case cannot be fixed, say so in §7 and agree with the user how the tests treat it.
 
