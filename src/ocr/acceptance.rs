@@ -138,6 +138,9 @@ fn the_text_layer_yields_as_many_strings_as_the_script() {
         let lines = engine.read(&page, DPI).unwrap();
         let path = scratch.path().join(format!("{name}.pdf"));
         pdf::write(&path, &[page], DPI, &scanned, Some(&[lines])).unwrap();
+        if let Some(out) = std::env::var_os("SCANEXPRESS_ACCEPTANCE_OUT") {
+            fs::copy(&path, Path::new(&out).join(format!("{name}.pdf"))).unwrap();
+        }
         let Some(text) = pdftotext(&path) else {
             eprintln!("skipped: pdftotext is not installed");
             return;
