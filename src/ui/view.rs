@@ -112,12 +112,21 @@ fn prompt(app: &App, spinner: char) -> Vec<Line<'_>> {
             vec![format!("{spinner} Scanning sheet {sheet} of {}…", app.sheets).into()]
         }
         Screen::Building => vec![format!("{spinner} Building the PDF…").into()],
-        Screen::Done(pdf) => vec![
-            "Done. The PDF is at:".into(),
-            Line::from(pdf.display().to_string()).bold(),
-            Line::default(),
-            "Press Enter to exit.".into(),
-        ],
+        Screen::Done(pdf) => {
+            let mut lines: Vec<Line> = vec![
+                "Done. The PDF is at:".into(),
+                Line::from(pdf.display().to_string()).bold(),
+            ];
+            if app.no_text_layer {
+                lines.push(
+                    Line::from("Text recognition failed: the PDF has no text layer (see the log).")
+                        .yellow(),
+                );
+            }
+            lines.push(Line::default());
+            lines.push("Press Enter to exit.".into());
+            lines
+        }
         Screen::Failed(reason) => {
             let mut lines: Vec<Line> = reason.lines().map(|l| Line::from(l).red()).collect();
             lines.push(Line::default());
@@ -144,6 +153,7 @@ fn page_line(page: &Page) -> Line<'_> {
         Status::Scanned => "scanned".to_owned(),
         Status::Rotated(turn) => format!("scanned → {}", turned(turn)),
         Status::Enhanced(turn) => format!("scanned → {} → enhanced", turned(turn)),
+        Status::Read(turn) => format!("scanned → {} → enhanced → text read", turned(turn)),
     };
     Line::from(format!("{}  {steps}", page.name))
 }

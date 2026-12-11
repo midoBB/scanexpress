@@ -14,6 +14,7 @@ use ratatui::DefaultTerminal;
 use super::pipeline::{self, Document, Job};
 use super::{App, Effect, Event, Screen, view};
 use crate::config::{self, Config};
+use crate::ocr::Engine;
 use crate::output;
 use crate::scanner::{self, Scanner, Sides};
 
@@ -205,9 +206,20 @@ impl Worker {
             scanned,
         };
         let events = self.events.clone();
-        let jobs = pipeline::spawn(document, self.placing.clone(), move |event| {
-            let _ = events.send(event);
-        });
+        let (ocr, languages) = (config.ocr_enabled(), config.ocr_languages());
+        let jobs = pipeline::spawn(
+            document,
+            move || {
+                ocr.then(|| -> pipeline::Reader {
+                    let mut engine = Engine::new(languages);
+                    Box::new(move |page, dpi| engine.read(page, dpi))
+                })
+            },
+            self.placing.clone(),
+            move |event| {
+                let _ = events.send(event);
+            },
+        );
         Ok(OpenDocument { page_folder, jobs })
     }
 

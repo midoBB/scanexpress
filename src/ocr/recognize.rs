@@ -46,6 +46,10 @@ impl Recognizer {
         })
     }
 
+    pub fn model(&self) -> Model {
+        self.model
+    }
+
     /// What each box of an 8-bit BGR page says, in the same order. A box too
     /// thin to crop says nothing (an empty string), as PaddleX drops it. The
     /// Arabic model's lines come in reading order.

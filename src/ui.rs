@@ -73,6 +73,8 @@ pub enum Status {
     Scanned,
     Rotated(Turn),
     Enhanced(Turn),
+    /// Its text has been read (TRUTH.md §15).
+    Read(Turn),
 }
 
 /// A result of the work asked for by an [`Effect`].
@@ -90,6 +92,11 @@ pub enum Event {
     Enhanced {
         page: usize,
     },
+    Read {
+        page: usize,
+    },
+    /// OCR failed: the PDF will have no text layer.
+    NoTextLayer,
     /// Where the PDF is now.
     Built(Result<PathBuf, String>),
     /// The document cannot be finished.
@@ -127,6 +134,8 @@ pub struct App {
     /// The scanner and folders in use, when the saved setup was taken without
     /// asking.
     pub in_use: Option<[String; 3]>,
+    /// OCR failed, so the PDF has no text layer.
+    pub no_text_layer: bool,
     home: PathBuf,
     save_folder: String,
 }
@@ -148,6 +157,7 @@ impl App {
             sheets: 1,
             pages: Vec::new(),
             in_use: skip.then(|| in_use(config)).flatten(),
+            no_text_layer: false,
             home: home.to_owned(),
             save_folder: save_folder.display().to_string(),
         };
@@ -267,6 +277,12 @@ impl App {
                     self.set_status(page, Status::Enhanced(turn));
                 }
             }
+            Event::Read { page } => {
+                if let Some(&Status::Enhanced(turn)) = self.pages.get(page).map(|p| &p.status) {
+                    self.set_status(page, Status::Read(turn));
+                }
+            }
+            Event::NoTextLayer => self.no_text_layer = true,
             Event::Built(Ok(pdf)) => self.screen = Screen::Done(pdf),
             Event::SheetScanned(Err(reason))
             | Event::Built(Err(reason))

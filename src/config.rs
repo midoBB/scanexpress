@@ -8,7 +8,10 @@ use anyhow::{Context, Result};
 use directories::BaseDirs;
 use serde_yaml::{Mapping, Value};
 
+use crate::ocr::Model;
+
 const DEFAULT_RESOLUTION: u32 = 300;
+const DEFAULT_LANGUAGES: [Model; 2] = [Model::French, Model::Arabic];
 
 /// The config file, kept as the whole YAML document so that unknown keys
 /// survive a save.
@@ -35,6 +38,9 @@ impl Config {
         let config = Self { doc };
         config
             .explicit_resolution()
+            .with_context(|| format!("invalid config {}", path.display()))?;
+        config
+            .explicit_ocr()
             .with_context(|| format!("invalid config {}", path.display()))?;
         Ok(config)
     }
@@ -106,6 +112,54 @@ impl Config {
         dpi.filter(|&n| n > 0)
             .map(Some)
             .context("scan.resolution must be a positive number")
+    }
+
+    /// Whether pages are read for a text layer (§15). Off until ticket 22 turns
+    /// it on by default.
+    pub fn ocr_enabled(&self) -> bool {
+        self.explicit_ocr().ok().is_some_and(|(enabled, _)| enabled)
+    }
+
+    /// The languages to read, in order of preference.
+    pub fn ocr_languages(&self) -> Vec<Model> {
+        self.explicit_ocr()
+            .ok()
+            .map_or_else(|| DEFAULT_LANGUAGES.to_vec(), |(_, languages)| languages)
+    }
+
+    /// `ocr.enabled` and `ocr.languages`, or an error if either is unusable.
+    fn explicit_ocr(&self) -> Result<(bool, Vec<Model>)> {
+        let section = self.doc.get("ocr").filter(|v| !v.is_null());
+        let value = |key: &str| {
+            section
+                .and_then(|ocr| ocr.get(key))
+                .filter(|v| !v.is_null())
+        };
+        let enabled = match value("enabled") {
+            None => false,
+            Some(v) => v.as_bool().context("ocr.enabled must be true or false")?,
+        };
+        let Some(codes) = value("languages") else {
+            return Ok((enabled, DEFAULT_LANGUAGES.to_vec()));
+        };
+        let codes = codes
+            .as_sequence()
+            .context("ocr.languages must be a list such as [fr, ar]")?;
+        let mut languages = Vec::new();
+        for code in codes {
+            let language = match code.as_str() {
+                Some("fr") => Model::French,
+                Some("ar") => Model::Arabic,
+                _ => anyhow::bail!("ocr.languages holds only fr and ar"),
+            };
+            anyhow::ensure!(
+                !languages.contains(&language),
+                "ocr.languages repeats a language"
+            );
+            languages.push(language);
+        }
+        anyhow::ensure!(!languages.is_empty(), "ocr.languages must not be empty");
+        Ok((enabled, languages))
     }
 
     /// A non-empty string at `section.key`.
@@ -200,6 +254,36 @@ scanner:
             config.images_folder().unwrap(),
             Path::new("/var/tmp/scanexpress")
         );
+    }
+
+    #[test]
+    fn ocr_is_off_until_enabled_and_reads_french_then_arabic() {
+        let (_dir, path) = config_file(GO_FILE);
+        let config = Config::load(&path).unwrap();
+        assert!(!config.ocr_enabled());
+        assert_eq!(config.ocr_languages(), [Model::French, Model::Arabic]);
+    }
+
+    #[test]
+    fn ocr_keys_override_the_defaults() {
+        let (_dir, path) = config_file("ocr:\n  enabled: true\n  languages: [ar, fr]\n");
+        let config = Config::load(&path).unwrap();
+        assert!(config.ocr_enabled());
+        assert_eq!(config.ocr_languages(), [Model::Arabic, Model::French]);
+    }
+
+    #[test]
+    fn rejects_ocr_keys_it_cannot_use() {
+        for bad in [
+            "enabled: sometimes",
+            "languages: []",
+            "languages: [fr, de]",
+            "languages: [fr, fr]",
+            "languages: fr",
+        ] {
+            let (_dir, path) = config_file(&format!("ocr:\n  {bad}\n"));
+            assert!(Config::load(&path).is_err(), "accepted {bad}");
+        }
     }
 
     #[test]

@@ -321,6 +321,26 @@ fn each_sheet_waits_for_enter_and_is_processed_while_the_next_is_fed() {
 }
 
 #[test]
+fn a_page_whose_text_was_read_says_so_and_a_failure_is_kept_for_the_end() {
+    let mut app = scanning_started(1, false);
+    press(&mut app, KeyCode::Enter);
+    scanned(&mut app, &["page_001.png"]);
+    app.on_event(Event::Rotated {
+        page: 0,
+        turn: Some(Rotation::None),
+    });
+    app.on_event(Event::Enhanced { page: 0 });
+    app.on_event(Event::Read { page: 0 });
+    assert_eq!(app.pages[0].status, Status::Read(Some(Rotation::None)));
+
+    app.on_event(Event::NoTextLayer);
+    app.on_event(Event::Built(Ok("/inbox/scan.pdf".into())));
+
+    assert!(matches!(app.screen, Screen::Done(_)));
+    assert!(app.no_text_layer);
+}
+
+#[test]
 fn every_page_shows_how_far_it_has_got() {
     let mut app = scanning_started(2, false);
     press(&mut app, KeyCode::Enter);

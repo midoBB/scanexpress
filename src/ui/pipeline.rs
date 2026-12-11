@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 use std::{panic, thread};
 
 use anyhow::{Context, Result, ensure};
@@ -15,7 +16,13 @@ use jiff::ZonedDateTime;
 use opencv::{core::Mat, imgcodecs, prelude::*};
 
 use super::Event;
+use crate::ocr::Line;
 use crate::{enhance, output, pdf, rotate};
+
+/// Reads the text of an enhanced page scanned at the given resolution
+/// (TRUTH.md §15). Made on the processing thread, which is the only one to
+/// call it.
+pub type Reader = Box<dyn FnMut(&Mat, u32) -> Result<Vec<Line>>>;
 
 pub struct Document {
     /// Where the page files are.
@@ -34,14 +41,19 @@ pub enum Job {
 /// Starts the thread for `document`; its progress goes to `report`. `placing` is
 /// held while the PDF is being moved into the save folder: whoever ends the
 /// process takes it first, so that no half-copied PDF is left there.
+///
+/// `make_reader` runs on that thread and gives the reader of pages, or `None`
+/// when they are not to be read.
 pub fn spawn(
     document: Document,
+    make_reader: impl FnOnce() -> Option<Reader> + Send + 'static,
     placing: Arc<Mutex<()>>,
     report: impl Fn(Event) + Send + 'static,
 ) -> Sender<Job> {
     let (jobs, queue) = mpsc::channel();
     thread::spawn(move || {
-        let work = panic::AssertUnwindSafe(|| work(&document, &queue, &placing, &report));
+        let work =
+            panic::AssertUnwindSafe(|| work(&document, make_reader(), &queue, &placing, &report));
         let failure = match panic::catch_unwind(work) {
             Ok(Ok(())) => return,
             Ok(Err(e)) => format!("{e:#}"),
@@ -59,23 +71,44 @@ pub fn spawn(
 /// Takes jobs until the PDF is built, a page fails or no more can come.
 fn work(
     document: &Document,
+    mut reader: Option<Reader>,
     queue: &Receiver<Job>,
     placing: &Mutex<()>,
     report: &impl Fn(Event),
 ) -> Result<()> {
     let kept = || output::kept(&document.page_folder);
     let mut pages = Vec::new();
+    let mut lines = Vec::new();
+    let mut ocr_failed = false;
     for job in queue {
         match job {
             Job::Page(file) => {
                 let page = process(&file, document.dpi, pages.len(), report)
                     .with_context(|| format!("cannot process {}", file.display()))
                     .with_context(kept)?;
+                if let Some(read) = &mut reader {
+                    match read_page(read, &page, document.dpi, pages.len(), &file) {
+                        Ok(found) => {
+                            lines.push(found);
+                            report(Event::Read { page: pages.len() });
+                        }
+                        Err(reason) => {
+                            // A scan is never lost to OCR (§15.6): the PDF goes
+                            // without any text layer.
+                            tracing::error!(page = %file.display(), "OCR failed: {reason}");
+                            report(Event::NoTextLayer);
+                            reader = None;
+                            ocr_failed = true;
+                            lines.clear();
+                        }
+                    }
+                }
                 pages.push(page);
             }
             Job::Build => {
                 let draft = document.page_folder.join("scan.pdf");
-                pdf::write(&draft, &pages, document.dpi, &document.scanned, None)
+                let text_layer = (!ocr_failed && lines.len() == pages.len()).then_some(&lines[..]);
+                pdf::write(&draft, &pages, document.dpi, &document.scanned, text_layer)
                     .with_context(kept)?;
                 let _placing = placing.lock().unwrap_or_else(PoisonError::into_inner);
                 let placed = output::place(
@@ -94,6 +127,32 @@ fn work(
         }
     }
     Ok(())
+}
+
+/// The lines of a page; an error or a panic is the same failure.
+fn read_page(
+    read: &mut Reader,
+    page: &Mat,
+    dpi: u32,
+    index: usize,
+    file: &Path,
+) -> Result<Vec<Line>, String> {
+    let started = Instant::now();
+    let read = panic::AssertUnwindSafe(|| read(page, dpi));
+    let lines = match panic::catch_unwind(read) {
+        Ok(Ok(lines)) => lines,
+        Ok(Err(e)) => return Err(format!("{e:#}")),
+        Err(_) => return Err("it crashed".to_owned()),
+    };
+    // Never the text itself.
+    tracing::info!(
+        page = %file.display(),
+        index,
+        ms = started.elapsed().as_millis() as u64,
+        lines = lines.len(),
+        "OCR"
+    );
+    Ok(lines)
 }
 
 fn process(file: &Path, dpi: u32, index: usize, report: &impl Fn(Event)) -> Result<Mat> {
@@ -132,6 +191,10 @@ mod tests {
     }
 
     fn scan() -> Scan {
+        scan_reading(|| None)
+    }
+
+    fn scan_reading(make_reader: impl FnOnce() -> Option<Reader> + Send + 'static) -> Scan {
         let dir = TempDir::new().unwrap();
         let pages = dir.path().join("scan_20260307_090502");
         let save = dir.path().join("inbox");
@@ -144,7 +207,7 @@ mod tests {
             scanned: "2026-03-07T09:05:02+01:00[+01:00]".parse().unwrap(),
         };
         let (report, events) = mpsc::channel();
-        let jobs = spawn(document, Arc::default(), move |event| {
+        let jobs = spawn(document, make_reader, Arc::default(), move |event| {
             report.send(event).unwrap();
         });
         Scan {
@@ -188,6 +251,7 @@ mod tests {
         let Event::Built(Ok(pdf)) = scan.next() else {
             panic!("no PDF");
         };
+        assert!(!has_text_layer(&pdf));
         assert_eq!(pdf, scan.save.join("scan_20260307_090502.pdf"));
         let text = String::from_utf8_lossy(&fs::read(&pdf).unwrap()).into_owned();
         let boxes: Vec<&str> = text
@@ -197,6 +261,81 @@ mod tests {
             .collect();
         assert_eq!(boxes, ["[0 0 360 504]", "[0 0 72 48]", "[0 0 48 72]"]);
         assert!(!scan.pages.exists());
+    }
+
+    fn word() -> Line {
+        Line {
+            text: "Facture".into(),
+            bbox: [10.0, 10.0, 90.0, 30.0],
+        }
+    }
+
+    /// Reads the first page, then does `then` on the second.
+    fn reading_then(then: fn() -> Result<Vec<Line>>) -> Option<Reader> {
+        let mut calls = 0;
+        Some(Box::new(move |_, _| {
+            calls += 1;
+            if calls == 1 { Ok(vec![word()]) } else { then() }
+        }))
+    }
+
+    /// Whether the PDF has an embedded font, which only a text layer needs.
+    fn has_text_layer(pdf: &Path) -> bool {
+        String::from_utf8_lossy(&fs::read(pdf).unwrap()).contains("/FontFile")
+    }
+
+    fn built_after_two_pages(scan: &Scan) -> (Vec<Event>, PathBuf) {
+        scan.page("page_001.png", 200, 300);
+        scan.page("page_002.png", 200, 300);
+        scan.jobs.send(Job::Build).unwrap();
+        let mut seen = Vec::new();
+        loop {
+            match scan.next() {
+                Event::Built(Ok(pdf)) => return (seen, pdf),
+                event @ (Event::Failed(_) | Event::Built(Err(_))) => panic!("{event:?}"),
+                event => seen.push(event),
+            }
+        }
+    }
+
+    #[test]
+    fn pages_that_are_read_get_a_text_layer() {
+        let scan = scan_reading(|| Some(Box::new(|_, _| Ok(vec![word()]))));
+
+        let (seen, pdf) = built_after_two_pages(&scan);
+
+        let read: Vec<usize> = seen
+            .iter()
+            .filter_map(|e| {
+                if let Event::Read { page } = e {
+                    Some(*page)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(read, [0, 1]);
+        assert!(has_text_layer(&pdf));
+    }
+
+    #[test]
+    fn an_ocr_error_still_places_a_pdf_without_any_text_layer() {
+        let scan = scan_reading(|| reading_then(|| Err(anyhow::anyhow!("model gone"))));
+
+        let (seen, pdf) = built_after_two_pages(&scan);
+
+        assert!(seen.iter().any(|e| matches!(e, Event::NoTextLayer)));
+        assert!(!has_text_layer(&pdf), "page 1's text was kept");
+    }
+
+    #[test]
+    fn an_ocr_panic_still_places_a_pdf_without_any_text_layer() {
+        let scan = scan_reading(|| reading_then(|| panic!("forced")));
+
+        let (seen, pdf) = built_after_two_pages(&scan);
+
+        assert!(seen.iter().any(|e| matches!(e, Event::NoTextLayer)));
+        assert!(!has_text_layer(&pdf), "page 1's text was kept");
     }
 
     #[test]

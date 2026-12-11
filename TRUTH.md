@@ -186,7 +186,7 @@ images:
 scan:
   resolution: 300               # optional, new
 ocr:                            # optional (§15)
-  enabled: true                 # default
+  enabled: true                 # default true once §15.8 passes (ticket 22); false until then
   languages: [fr, ar]           # default, in order of preference
 ```
 
@@ -205,8 +205,7 @@ OCR resolution (200 dpi) and thread count are constants, not config keys.
 - Rust stable, pinned in `mise.toml`. Linux only.
 - OpenCV is linked dynamically; README lists the system packages (`libopencv-dev`, `clang`/`libclang` for the bindings).
 - ONNX Runtime is linked statically (§15.2). The first build downloads it; its licences are in `licenses/` and published with each release.
-- **Binary size:** 187 MB (release build, not stripped; 180 MB stripped), of which the OCR models are 147 MB. It was 12 MB with the orientation model alone. Until ticket 21 calls the OCR code, a `#[used]` reference keeps it and the models linked, so releases are built and start-checked as they will ship.
-- A release build peaks at about 2.4 GB of memory in one compiler process, with the models embedded. On a machine short of memory, limit the jobs (`CARGO_BUILD_JOBS=2`).
+- **Binary size:** 187 MB (release build, not stripped; 180 MB stripped), of which the OCR models are 147 MB. It was 12 MB with the orientation model alone.- A release build peaks at about 2.4 GB of memory in one compiler process, with the models embedded. On a machine short of memory, limit the jobs (`CARGO_BUILD_JOBS=2`).
 - **One release target only: `x86_64-unknown-linux-gnu` (Linux x64, glibc).** No ARM of any kind, no musl.
   - Why glibc over musl: OpenCV is a large C++ library, and the binary links it dynamically from the system packages. Distribution OpenCV packages are built against glibc; a musl build would need OpenCV and its C++ runtime built from source and linked statically, for no gain on the machines this runs on.
 - `cargo fmt --check`, `cargo clippy -D warnings` and `cargo test` gate every change.

@@ -1,14 +1,13 @@
 //! OCR (TRUTH.md §15): the inference runtime, its embedded models and text
 //! detection.
 
-#[cfg_attr(not(test), allow(dead_code))] // Until ticket 21 (see `LINKED_RUN`).
 mod detect;
-#[cfg_attr(not(test), allow(dead_code))] // Until ticket 21 (see `LINKED_RUN`).
 mod merge;
-#[cfg_attr(not(test), allow(dead_code))] // Until ticket 21 (see `LINKED_RUN`).
 mod recognize;
 
 pub use merge::Line;
+
+use opencv::{core::Mat, prelude::*};
 
 use std::sync::{Mutex, PoisonError};
 
@@ -25,7 +24,6 @@ const THREADS: usize = 6;
 
 /// The models of TRUTH.md §15.3, embedded in the binary (`models/README.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // Until ticket 21 (see `LINKED_RUN`).
 pub enum Model {
     /// Where the lines of text are.
     Detection,
@@ -69,7 +67,6 @@ impl Model {
 }
 
 /// What a model gave: a tensor and its shape.
-#[cfg_attr(not(test), allow(dead_code))] // Until ticket 21 (see `LINKED_RUN`).
 pub struct Output {
     pub shape: Vec<usize>,
     pub data: Vec<f32>,
@@ -103,15 +100,71 @@ impl Runtime {
     }
 }
 
-type Run = fn(&mut Runtime, Model, [usize; 4], Vec<f32>) -> Result<Output>;
+/// Reads the text of pages: the work of TRUTH.md §15.4 on one page after
+/// another, the models loaded when the first one is read.
+pub struct Engine {
+    languages: Vec<Model>,
+    runtime: Runtime,
+    recognizers: Vec<recognize::Recognizer>,
+}
 
-/// Nothing in the app runs OCR until ticket 21. Until then these keep the
-/// models, dictionaries and ONNX Runtime in the binary, so that releases are
-/// built, start-checked and measured with them.
-#[used]
-static LINKED_RUN: Run = Runtime::run;
-#[used]
-static LINKED_DICTIONARY: fn(Model) -> Result<Vec<String>> = Model::dictionary;
+impl Engine {
+    /// Reads as each of `languages` (French or Arabic), in order of preference.
+    pub fn new(languages: Vec<Model>) -> Self {
+        Self {
+            languages,
+            runtime: Runtime::default(),
+            recognizers: Vec::new(),
+        }
+    }
+
+    /// The lines of an 8-bit BGR page scanned at `dpi`, ready for the text
+    /// layer: boxes in the pixels of `page`, Arabic in visual order.
+    pub fn read(&mut self, page: &Mat, dpi: u32) -> Result<Vec<Line>> {
+        if self.recognizers.is_empty() {
+            self.recognizers = self
+                .languages
+                .iter()
+                .map(|&language| recognize::Recognizer::new(language))
+                .collect::<Result<_>>()?;
+        }
+        let small = detect::downscale(page, dpi)?;
+        let boxes = detect::detect(&mut self.runtime, &small)?;
+        // Each side by its own factor: the downscaled page is rounded.
+        let scale_x = f64::from(page.cols()) / f64::from(small.cols());
+        let scale_y = f64::from(page.rows()) / f64::from(small.rows());
+
+        let mut per_language = Vec::new();
+        for recognizer in &self.recognizers {
+            let texts = recognizer.read(&mut self.runtime, &small, &boxes)?;
+            let lines = boxes
+                .iter()
+                .zip(texts)
+                .filter(|(_, text)| !text.is_empty())
+                .map(|(quad, text)| {
+                    let xs = quad.map(|corner| f64::from(corner.x));
+                    let ys = quad.map(|corner| f64::from(corner.y));
+                    let (min, max) = (f64::min, f64::max);
+                    Line {
+                        text,
+                        bbox: [
+                            xs.into_iter().fold(f64::MAX, min) * scale_x,
+                            ys.into_iter().fold(f64::MAX, min) * scale_y,
+                            xs.into_iter().fold(f64::MIN, max) * scale_x,
+                            ys.into_iter().fold(f64::MIN, max) * scale_y,
+                        ],
+                    }
+                })
+                .collect();
+            per_language.push((recognizer.model(), lines));
+        }
+        let mut lines = merge::merge_lines(&per_language);
+        for line in &mut lines {
+            line.text = merge::visual_order(&line.text);
+        }
+        Ok(lines)
+    }
+}
 
 fn load(model: Model) -> Result<Session> {
     // Without it the prebuilt ONNX Runtime dies on an illegal instruction,
@@ -154,6 +207,47 @@ mod tests {
         let output = runtime.run(model, [1, 3, height, width], input).unwrap();
         assert_eq!(output.data.len(), output.shape.iter().product::<usize>());
         output.shape
+    }
+
+    /// The engine on a real page: lines come back in the pixels of the page it
+    /// was handed, whatever resolution that was scanned at.
+    #[test]
+    fn lines_are_in_the_pixels_of_the_page_handed_over() {
+        use opencv::{core::Size, imgproc};
+
+        let dirs = crate::fixtures::holding(&["det_input.png"]);
+        let Some(dir) = dirs.first() else {
+            eprintln!(
+                "skipped: no fixtures in {}",
+                crate::fixtures::dir().display()
+            );
+            return;
+        };
+        let _cores = crate::fixtures::cores();
+        // The fixture is read at 200 dpi: scanned at 300 it is 1.5 times larger.
+        let small = crate::fixtures::read(dir.join("det_input.png"));
+        let mut big = Mat::default();
+        imgproc::resize(
+            &small,
+            &mut big,
+            Size::default(),
+            1.5,
+            1.5,
+            imgproc::INTER_CUBIC,
+        )
+        .unwrap();
+        let mut engine = Engine::new(vec![Model::French, Model::Arabic]);
+
+        let at_200 = engine.read(&small, 200).unwrap();
+        let at_300 = engine.read(&big, 300).unwrap();
+
+        assert!(!at_200.is_empty() && !at_300.is_empty());
+        let bottom = |lines: &[Line]| lines.iter().map(|l| l.bbox[3]).fold(0.0, f64::max);
+        let ratio = bottom(&at_300) / bottom(&at_200);
+        assert!((1.4..1.6).contains(&ratio), "{ratio}");
+        for line in &at_300 {
+            assert!(line.bbox[2] <= f64::from(big.cols()) && line.bbox[3] <= f64::from(big.rows()));
+        }
     }
 
     #[test]
