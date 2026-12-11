@@ -25,9 +25,11 @@ const BOX_THRESHOLD: f64 = 0.6;
 /// this, over its perimeter.
 const UNCLIP_RATIO: f32 = 1.5;
 
-/// A region narrower than this, in map pixels, is noise; its box must be 2
-/// wider still.
-const MIN_SIDE: f32 = 3.0;
+/// A region narrower than this, in map pixels, is noise.
+const MIN_REGION_SIDE: f32 = 3.0;
+
+/// So is a box narrower than this once unclipped.
+const MIN_BOX_SIDE: f32 = 5.0;
 
 /// Regions past this many are ignored.
 const MAX_REGIONS: usize = 3000;
@@ -74,9 +76,9 @@ pub fn detect(runtime: &mut Runtime, page: &Mat) -> Result<Vec<Quad>> {
 /// resized and normalised as PaddleX does, one plane per channel.
 fn input(page: &Mat) -> opencv::Result<([usize; 4], Vec<f32>)> {
     /// The shortest side is brought up to this.
-    const MIN_SIDE: f64 = 64.0;
+    const MIN_INPUT_SIDE: f64 = 64.0;
     /// The longest side is brought down to this.
-    const MAX_SIDE: f64 = 4000.0;
+    const MAX_INPUT_SIDE: f64 = 4000.0;
     /// The model's sides are multiples of this.
     const STRIDE: f64 = 32.0;
     // The ImageNet statistics, applied in this order to blue, green and red.
@@ -86,11 +88,11 @@ fn input(page: &Mat) -> opencv::Result<([usize; 4], Vec<f32>)> {
     // The sides are truncated after each scaling and rounded to a multiple of
     // the stride with halves to even, as in PaddleX.
     let mut sides = [f64::from(page.cols()), f64::from(page.rows())];
-    let up = MIN_SIDE / sides[0].min(sides[1]);
+    let up = MIN_INPUT_SIDE / sides[0].min(sides[1]);
     if up > 1.0 {
         sides = sides.map(|side| (side * up).trunc());
     }
-    let down = MAX_SIDE / sides[0].max(sides[1]);
+    let down = MAX_INPUT_SIDE / sides[0].max(sides[1]);
     if down < 1.0 {
         sides = sides.map(|side| (side * down).trunc());
     }
@@ -136,11 +138,11 @@ fn boxes(map: &(impl MatTraitConst + ToInputArray), page: Size) -> opencv::Resul
     let mut found = Vec::new();
     for contour in contours.iter().take(MAX_REGIONS) {
         let rect = imgproc::min_area_rect(&contour)?;
-        if short_side(rect) < MIN_SIDE || score(map, corners(rect)?)? < BOX_THRESHOLD {
+        if short_side(rect) < MIN_REGION_SIDE || score(map, corners(rect)?)? < BOX_THRESHOLD {
             continue;
         }
         let grown = unclip(rect);
-        if short_side(grown) < MIN_SIDE + 2.0 {
+        if short_side(grown) < MIN_BOX_SIDE {
             continue;
         }
         found.push(corners(grown)?.map(|corner| {
@@ -228,7 +230,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::fixtures;
+    use crate::{
+        fixtures,
+        rotate::{self, Rotation},
+    };
 
     const MAP: Size = Size::new(640, 320);
 
@@ -314,6 +319,38 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "boxes differ: {failures:#?}");
+    }
+
+    /// The references must be what [`downscale`] makes of the fixture, one way
+    /// up or another.
+    #[test]
+    fn the_references_were_made_from_pages_as_downscale_gives_them() {
+        let dirs = fixtures::holding(&["v2_ref.png", "det_input.png"]);
+        if dirs.is_empty() {
+            eprintln!("skipped: no references in {}", fixtures::dir().display());
+            return;
+        }
+
+        for dir in dirs {
+            let page = fixtures::read(dir.join("v2_ref.png"));
+            let expected = fixtures::read(dir.join("det_input.png"));
+
+            // The fixtures are 300 dpi scans.
+            let found = [
+                Rotation::None,
+                Rotation::Cw90,
+                Rotation::Half,
+                Rotation::Cw270,
+            ]
+            .into_iter()
+            .any(|turn| {
+                let small = downscale(&rotate::apply(&page, turn).unwrap(), 300).unwrap();
+                small.size().unwrap() == expected.size().unwrap()
+                    && small.data_bytes().unwrap() == expected.data_bytes().unwrap()
+            });
+
+            assert!(found, "{}", dir.display());
+        }
     }
 
     /// Corners within a pixel of those of the upright rectangle given.

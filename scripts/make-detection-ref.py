@@ -52,6 +52,7 @@ def main() -> None:
     pipeline = ocr.paddlex_pipeline
     pipeline = getattr(pipeline, "_pipeline", pipeline)
     params = pipeline.get_text_det_params()
+    print(f"settings: {params}, {vars(pipeline.text_det_model.post_op)}")
 
     for folder in sorted(f for f in fixtures.iterdir() if (f / "v2_ref.png").is_file()):
         page = cv2.imread(str(folder / "v2_ref.png"), cv2.IMREAD_COLOR)

@@ -6,7 +6,7 @@ The old Go implementation was removed at cut-over (ticket 14); it remains in the
 
 Work is split into tickets under [`tickets/`](tickets/). Each ticket names the sections of this file it implements.
 
-**OCR (§15) is specified; only its inference runtime and models are built.**
+**OCR (§15) is specified; only its inference runtime, models and text detection are built.**
 
 ---
 
@@ -272,7 +272,7 @@ The eight scanned fixtures of §10 (all but the notebook page), upright, V2-enha
 - The chosen detector finds 27 strings the script's setup does not, and loses 7 that it does (5 on the document H, 1 each on the document G and the document F). §15.8 therefore compares totals and has the losses approved.
 
 ### 15.4 Pipeline (per page, after §6)
-1. Downscale the enhanced page to **200 dpi** (the script's value, `INTER_AREA`). The PDF image stays at full resolution. A page scanned at 200 dpi or less is read as it is (the script would upscale it). Boxes are in the pixels of this image.
+1. Downscale the enhanced page to **200 dpi** (the script's value; resized with `INTER_AREA`). The PDF image stays at full resolution. A page scanned at 200 dpi or less is read as it is (the script would upscale it). Boxes are in the pixels of this image.
 2. **Detection**, with the PaddleX `OCR` pipeline's settings, which differ from the model's `inference.yml` (confirmed in ticket 17 by printing the engine's resolved parameters): shortest side at least 64, longest at most 4000, sides rounded to multiples of 32 (halves to even), bilinear resize; scaled by 1/255, mean 0.485/0.456/0.406 and std 0.229/0.224/0.225, **applied in that order to B, G, R**.
 3. **Boxes** (DB post-processing, OpenCV): threshold 0.3 (a pixel is text strictly above it, no dilation), box score 0.6 (the mean probability inside the region's minimum-area rectangle), unclip ratio 1.5, at most 3000 regions (from the model's `inference.yml`; the script's detector says 1000). A rectangle under 3 map pixels across is dropped, and under 5 once unclipped. Boxes are quadrilaterals. Unclipping grows the rectangle by `area × ratio / perimeter` on each side; no polygon-clipping crate (PaddleX offsets the polygon with `pyclipper`, in whole pixels). `PP-OCRv6_medium_det`'s own `inference.yml` says 0.2, 0.45 and 1.4: measured in ticket 15, it did no better overall (170 printed strings against 172, though 8 lines missed against 10). Measured in ticket 17: on the eight fixtures every box matches one of PaddleOCR's at IoU > 0.8, both ways, the worst at 0.88.
 4. **Recognition** per box: perspective crop, height 48, width following the aspect ratio. One pass per language over the same boxes (detection runs once).

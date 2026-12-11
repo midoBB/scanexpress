@@ -1,4 +1,5 @@
-//! The OCR inference runtime and its embedded models (TRUTH.md §15.2, §15.3).
+//! OCR (TRUTH.md §15): the inference runtime, its embedded models and text
+//! detection.
 
 #[cfg_attr(not(test), allow(dead_code))] // Until ticket 21 (see `LINKED_RUN`).
 mod detect;
