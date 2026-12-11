@@ -1,7 +1,10 @@
-//! Lossless PDF writer (TRUTH.md §8).
+//! Lossless PDF writer (TRUTH.md §8) with an invisible text layer (§15.5).
 
-use std::{fs, io::Write, path::Path, time::Instant};
+mod font;
 
+use std::{collections::BTreeMap, fs, io::Write, path::Path, time::Instant};
+
+use crate::ocr::Line;
 use anyhow::{Context, Result, ensure};
 use flate2::{Compression, write::ZlibEncoder};
 use jiff::ZonedDateTime;
@@ -10,10 +13,26 @@ use opencv::{
     imgproc,
     prelude::*,
 };
-use pdf_writer::{Content, Date, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
+use pdf_writer::{
+    Content, Date, Filter, Finish, Name, Pdf, Rect, Ref, TextStr, types::TextRenderingMode,
+};
+
+use self::font::Font;
 
 /// Writes the 8-bit BGR `pages`, in order, to a PDF at `path`.
-pub fn write(path: &Path, pages: &[Mat], dpi: u32, scanned: &ZonedDateTime) -> Result<()> {
+pub fn write(
+    path: &Path,
+    pages: &[Mat],
+    dpi: u32,
+    scanned: &ZonedDateTime,
+    lines: Option<&[Vec<Line>]>,
+) -> Result<()> {
+    ensure!(
+        lines.is_none_or(|lines| lines.len() == pages.len()),
+        "the text layer needs one list of lines per page"
+    );
+    let font = Font::load()?;
+    let mut used = BTreeMap::new();
     ensure!(!pages.is_empty(), "a PDF needs at least one page");
     ensure!(dpi > 0, "the resolution must not be 0 dpi");
     ensure!(
@@ -32,6 +51,8 @@ pub fn write(path: &Path, pages: &[Mat], dpi: u32, scanned: &ZonedDateTime) -> R
     let mut pdf = Pdf::new();
     pdf.catalog(catalog).pages(tree);
 
+    let font_id = next();
+    let font_ids = [next(), next(), next(), next()];
     let mut kids = Vec::with_capacity(pages.len());
     for page in pages {
         let (page_id, image_id, content_id) = (next(), next(), next());
@@ -50,15 +71,35 @@ pub fn write(path: &Path, pages: &[Mat], dpi: u32, scanned: &ZonedDateTime) -> R
         // An image is one unit square: stretch it over the whole page.
         let name = Name(b"Scan");
         let mut content = Content::new();
+        content.save_state();
         content.transform([width_pt, 0.0, 0.0, height_pt, 0.0, 0.0]);
         content.x_object(name);
+        content.restore_state();
+        let page_lines = lines.map_or(&[][..], |lines| lines[kids.len() - 1].as_slice());
+        let texted = text_layer(
+            &mut content,
+            &font,
+            &mut used,
+            page_lines,
+            height_pt,
+            points,
+        );
         pdf.stream(content_id, &content.finish());
 
         let mut leaf = pdf.page(page_id);
         leaf.parent(tree)
             .media_box(Rect::new(0.0, 0.0, width_pt, height_pt))
             .contents(content_id);
-        leaf.resources().x_objects().pair(name, image_id);
+        let mut resources = leaf.resources();
+        resources.x_objects().pair(name, image_id);
+        if texted {
+            resources.fonts().pair(font::NAME, font_id);
+        }
+        resources.finish();
+        leaf.finish();
+    }
+    if !used.is_empty() {
+        font.write(&mut pdf, font_id, font_ids, &used)?;
     }
     let count = i32::try_from(kids.len()).context("too many pages")?;
     pdf.pages(tree).kids(kids).count(count);
@@ -76,6 +117,43 @@ pub fn write(path: &Path, pages: &[Mat], dpi: u32, scanned: &ZonedDateTime) -> R
         "pdf"
     );
     Ok(())
+}
+
+/// Adds `lines` to a page's content as invisible text (render mode 3): each
+/// at 0.85 × its box height, its baseline 0.15 × that height above the
+/// box's bottom, squeezed or stretched to the box's width. Boxes are in the
+/// pixels of the page's image; `points` converts them. Whether any was added.
+fn text_layer(
+    content: &mut Content,
+    font: &Font,
+    used: &mut BTreeMap<u16, char>,
+    lines: &[Line],
+    height_pt: f32,
+    points: impl Fn(i32) -> f32,
+) -> bool {
+    let unit = points(1);
+    let mut any = false;
+    for line in lines {
+        let [left, top, right, bottom] = line.bbox.map(|pixels| pixels as f32 * unit);
+        let (box_width, box_height) = (right - left, bottom - top);
+        let run = font.run(&line.text, used);
+        let size = 0.85 * box_height;
+        let natural = run.width * size;
+        if run.glyphs.is_empty() || !(box_width > 0.0 && natural > 0.0) {
+            continue;
+        }
+        let baseline = height_pt - bottom + 0.15 * box_height;
+        content
+            .begin_text()
+            .set_text_rendering_mode(TextRenderingMode::Invisible)
+            .set_font(font::NAME, size)
+            .set_horizontal_scaling(box_width / natural * 100.0)
+            .set_text_matrix([1.0, 0.0, 0.0, 1.0, left, baseline])
+            .show(pdf_writer::Str(&run.glyphs))
+            .end_text();
+        any = true;
+    }
+    any
 }
 
 /// The local time of `time`, with its offset from UTC.
@@ -135,10 +213,21 @@ mod tests {
     }
 
     fn written(pages: &[Mat], dpi: u32) -> (TempDir, PathBuf) {
+        written_with(pages, dpi, None)
+    }
+
+    fn written_with(pages: &[Mat], dpi: u32, lines: Option<&[Vec<Line>]>) -> (TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.pdf");
-        write(&path, pages, dpi, &scan_time()).unwrap();
+        write(&path, pages, dpi, &scan_time(), lines).unwrap();
         (dir, path)
+    }
+
+    fn line(text: &str, bbox: [f64; 4]) -> Line {
+        Line {
+            text: text.into(),
+            bbox,
+        }
     }
 
     /// The output of a poppler tool, or `None` to skip when it is not installed.
@@ -153,6 +242,121 @@ mod tests {
         assert!(output.status.success(), "{output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         Some(String::from_utf8(output.stdout).unwrap())
+    }
+
+    #[test]
+    fn french_lines_are_text_in_reading_order() {
+        let lines = [vec![
+            line("Facture du 19-11-2025", [60.0, 50.0, 420.0, 90.0]),
+            line("Total à payer : 1 250,00 DA", [60.0, 120.0, 520.0, 160.0]),
+        ]];
+        let (_dir, pdf) = written_with(&[page(600, 400)], 100, Some(&lines));
+        let Some(text) = poppler(Command::new("pdftotext").arg(&pdf).arg("-")) else {
+            return;
+        };
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>().join(" "),
+            "Facture du 19-11-2025 Total à payer : 1 250,00 DA"
+        );
+    }
+
+    /// Arabic goes in as the script's `visual_order` leaves it (the model reads
+    /// it in visual order), which is the order poppler expects to reverse.
+    #[test]
+    fn arabic_lines_and_dates_are_text_in_reading_order() {
+        let lines = [vec![
+            line("2025-11-19 ةداهشلا خيرات", [60.0, 50.0, 420.0, 90.0]),
+            line("Date : 19-11-2025", [60.0, 120.0, 420.0, 160.0]),
+            line("ةيرطيب ةداهش", [60.0, 190.0, 420.0, 230.0]),
+        ]];
+        let (_dir, pdf) = written_with(&[page(600, 400)], 100, Some(&lines));
+        let Some(text) = poppler(Command::new("pdftotext").arg(&pdf).arg("-")) else {
+            return;
+        };
+        // Poppler marks the direction of the runs it reorders.
+        let text: String = text
+            .chars()
+            .filter(|c| !('\u{202a}'..='\u{202e}').contains(c))
+            .collect();
+        let text: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(
+            text,
+            [
+                "تاريخ الشهادة 2025-11-19",
+                "Date : 19-11-2025",
+                "شهادة بيطرية"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_text_layer_leaves_the_rendered_page_unchanged() {
+        let pages = [page(300, 200)];
+        let lines = [vec![
+            line("Facture du 19-11-2025", [20.0, 20.0, 250.0, 60.0]),
+            line("ةيرطيب ةداهش", [20.0, 100.0, 250.0, 140.0]),
+        ]];
+        let render = |lines: Option<&[Vec<Line>]>| {
+            let (dir, pdf) = written_with(&pages, 100, lines);
+            let prefix = dir.path().join("render");
+            let mut command = Command::new("pdftoppm");
+            command.args(["-png", "-singlefile", "-r", "100"]);
+            poppler(command.arg(&pdf).arg(&prefix))?;
+            Some(fixtures::read(prefix.with_extension("png")))
+        };
+        let (Some(plain), Some(texted)) = (render(None), render(Some(&lines))) else {
+            return;
+        };
+        assert_eq!(plain.data_bytes().unwrap(), texted.data_bytes().unwrap());
+    }
+
+    #[test]
+    fn a_line_spans_its_box_and_sits_on_its_baseline() {
+        // 100 dpi: 72 pt are 100 px. The page is 400 pt tall.
+        let (width, height) = (600, 556);
+        let lines = [vec![line("Facture", [100.0, 100.0, 500.0, 150.0])]];
+        let (_dir, pdf) = written_with(&[page(width, height)], 100, Some(&lines));
+        let Some(words) = poppler(Command::new("pdftotext").arg("-bbox").arg(&pdf).arg("-")) else {
+            return;
+        };
+        let word = words
+            .lines()
+            .find(|l| l.contains("Facture"))
+            .expect("a word");
+        let attribute = |name: &str| -> f32 {
+            let rest = word.split(&format!("{name}=\"")).nth(1).unwrap();
+            rest.split('"').next().unwrap().parse().unwrap()
+        };
+        let pt = |px: f32| px * 0.72;
+        assert!((attribute("xMin") - pt(100.0)).abs() < 0.5, "{word}");
+        assert!((attribute("xMax") - pt(500.0)).abs() < 0.5, "{word}");
+        // The box is 36 pt tall: the text is 0.85 × 36 = 30.6 pt, on a baseline
+        // 0.15 × 36 = 5.4 pt above the box's bottom (poppler's y runs down).
+        // Poppler's box runs from the font's ascent (0.928 em) above the
+        // baseline to its descent (0.236 em) below it.
+        let baseline = pt(150.0) - 5.4;
+        assert!(
+            (attribute("yMax") - (baseline + 0.236 * 30.6)).abs() < 0.3,
+            "{word}"
+        );
+        assert!(
+            (attribute("yMin") - (baseline - 0.928 * 30.6)).abs() < 0.3,
+            "{word}"
+        );
+    }
+
+    #[test]
+    fn lines_for_some_other_number_of_pages_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.pdf");
+        let lines = [vec![line("a", [0.0, 0.0, 10.0, 10.0])]];
+        let pages = [page(37, 23), page(37, 23)];
+        assert!(write(&path, &pages, 300, &scan_time(), Some(&lines)).is_err());
+        assert!(!path.exists());
     }
 
     #[test]
@@ -238,7 +442,7 @@ mod tests {
             (vec![grey], 300),
             (vec![page(37, 23)], 0),
         ] {
-            assert!(write(&path, &pages, dpi, &scan_time()).is_err());
+            assert!(write(&path, &pages, dpi, &scan_time(), None).is_err());
             assert!(!path.exists());
         }
     }

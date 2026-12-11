@@ -75,7 +75,8 @@ fn work(
             }
             Job::Build => {
                 let draft = document.page_folder.join("scan.pdf");
-                pdf::write(&draft, &pages, document.dpi, &document.scanned).with_context(kept)?;
+                pdf::write(&draft, &pages, document.dpi, &document.scanned, None)
+                    .with_context(kept)?;
                 let _placing = placing.lock().unwrap_or_else(PoisonError::into_inner);
                 let placed = output::place(
                     &draft,
