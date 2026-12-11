@@ -1,5 +1,7 @@
 # Inbox OCR integration — feasibility and design notes
 
+> **Superseded in part (2026-12-11).** The existing-PDF mode (section 4 of the delivery order, "D. Existing-PDF data flow" and its flags in "F") is superseded by TRUTH.md §16: no backup copy, `pdfium-render` not fixed (ticket 26), markers `/ScanExpressOCR`, commands `ocr` and `ocrdir`. The scan-time parts still stand, with §15 winning where they differ.
+
 ## Context
 
 Question: can the work in `~/inbox-ocr/` (`inbox_ocr.py`, a single ~467-line Python script) be added to this Rust codebase, with the goal of **OCRing the PDF ScanExpress just produced**?

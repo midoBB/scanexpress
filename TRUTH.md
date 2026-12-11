@@ -6,7 +6,7 @@ The old Go implementation was removed at cut-over (ticket 14); it remains in the
 
 Work is split into tickets under [`tickets/`](tickets/). Each ticket names the sections of this file it implements.
 
-**OCR (§15) is specified; only its inference runtime, models, text detection, line recognition, language merge and the PDF text layer are built; the scan flow does not call them yet.**
+**OCR (§15) is specified; only its inference runtime, models, text detection, line recognition, language merge and the PDF text layer are built; the scan flow does not call them yet. Standalone OCR of existing PDFs (§16, commands `ocr` and `ocrdir`) is specified and proposed, awaiting the user's approval (ticket 25); none of it is built.**
 
 ---
 
@@ -25,13 +25,13 @@ ScanExpress drives a sheet-fed document scanner from the terminal and produces *
 | D5 | Every page is **auto-rotated upright** using CV (§7). | Covers 90°, 180° and 270°. Seen in practice: 90° (document G), 180° (document C). |
 | D6 | **Lossless end to end.** Pages are 8-bit RGB, kept lossless from scanner to PDF. No JPEG anywhere, no downscaling, no bit-depth reduction. | PDF images use Flate (lossless) compression. One exception, outside our control: the DS-740D itself sends colour pages as JPEG (§5.1), so "lossless" holds from the driver's output onward. |
 | D7 | Scanning goes through the SANE `scanimage` CLI. | Proven with the Brother DS-740D (`brother5` backend). |
-| D8 | Each PDF gets an **invisible OCR text layer**, French and Arabic, written natively in Rust (§15). The page image is untouched. | Replaces "no OCR". The earlier poor results were ocrmypdf's; this follows the PaddleOCR models and logic of `inbox_ocr.py`. |
+| D8 | Each PDF gets an **invisible OCR text layer**, French and Arabic, written natively in Rust (§15). The page image is untouched. Existing PDFs get the same layer on request, by `ocr` and `ocrdir` (§16). | Replaces "no OCR". The earlier poor results were ocrmypdf's; this follows the PaddleOCR models and logic of `inbox_ocr.py`. |
 | D9 | OCR models and the text-layer font are **embedded in the binary**. | Keeps D4 at run time. Model files are committed to the repository; the build downloads ONNX Runtime (§15.2). If GitHub's file limits get in the way, the repository moves elsewhere. |
 
 ## 3. Out of scope
 
 - AI or any network feature.
-- OCR of PDFs that already exist, or that ScanExpress did not produce.
+- OCR that runs by itself on existing PDFs: ScanExpress has no watcher or daemon. `ocr` and `ocrdir` (§16) run only when typed or called by a timer.
 - OCR languages other than French and Arabic; handwriting accuracy targets; exporting text to other formats.
 - Black-and-white or "strong / magic" modes.
 - Blank-page removal, page-edge/perspective detection (phone photos), lossy compression options.
@@ -51,6 +51,8 @@ Future candidates are listed in §11, not built now.
 8. For each page (sheet): wait for Enter, scan, then process (§6, §7, §15) and show progress.
 9. After the last page: build the PDF (§8), place it (§9), show the final path or the error.
 10. Esc or Ctrl+C quits at any prompt.
+
+Two more commands work on PDFs that already exist and need no scanner: `scanexpress ocr FILE...` and `scanexpress ocrdir [DIR]` (§16). The bare `scanexpress` is the flow above.
 
 Processing a page may run while the user feeds the next one; page order in the PDF must still match scan order.
 
@@ -186,7 +188,7 @@ images:
 scan:
   resolution: 300               # optional, new
 ocr:                            # optional (§15)
-  enabled: true                 # default true (ticket 22; the Arabic hand check and the real-document approval of §15.8 are still the user's)
+  enabled: true                 # scan flow only; `ocr` and `ocrdir` ignore it (§16). Default true (ticket 22; the Arabic hand check and the real-document approval of §15.8 are still the user's)
   languages: [fr, ar]           # default, in order of preference
 ```
 
@@ -216,9 +218,11 @@ OCR resolution (200 dpi) and thread count are constants, not config keys.
 Origin: `~/inbox-ocr/inbox_ocr.py` ("the script") and [`docs/inbox-ocr-integration.md`](docs/inbox-ocr-integration.md). Where that note and this section differ, this section wins.
 
 ### 15.1 Scope
-The PDF being built gets its text layer as it is written. No PDF is re-read or modified, and existing PDFs are left alone (§3).
+In the scan flow the PDF being built gets its text layer as it is written; nothing is re-read or modified.
 
-ScanExpress replaces `inbox-ocr`, which is deleted once §15.8 passes (ticket 23). Its automatic OCR of other PDFs in the inbox goes with it, on purpose.
+Existing PDFs are touched only by the commands `ocr` and `ocrdir` (§16), never by the scan flow.
+
+ScanExpress replaces `inbox-ocr`, which is deleted once §15.8 and §16's acceptance (ticket 33) pass (ticket 23). Its automatic OCR of the inbox is replaced by a timer that runs `ocrdir`, not by a watcher inside ScanExpress.
 
 ### 15.2 Inference runtime
 The `ort` crate (ONNX Runtime), pinned to an exact version, runs detection and recognition. The orientation model stays on OpenCV `dnn`: §7 was measured on it.
@@ -296,3 +300,35 @@ OCR runs on the CPU with a fixed, bounded number of threads: one pool of 6, shar
 
 ### 15.8 Acceptance
 On the fixtures, ScanExpress's output yields to `pdftotext` at least as many `text.txt` strings overall as the script's output. Every string the script's yields and ScanExpress's does not is listed, and the user approves the list. Arabic selection and search are checked by hand in a PDF viewer. OCR is on by default once this passes.
+
+## 16. Standalone OCR (`ocr`, `ocrdir`)
+
+**Status: proposed, 2026-12-11 (ticket 25). Lines marked [open] wait for the user or for the named ticket.**
+
+Decided 2026-12-11: OCR of existing PDFs comes back, reversing §3 and §15.1 in part. Two commands, both plain-text (no TUI), neither needs `scanimage`:
+
+- `scanexpress ocr [--lang fr,ar] [--redo] FILE...`: OCR each file in place.
+- `scanexpress ocrdir [DIR] [-r] [--dry-run] [--lang fr,ar] [--redo]`: one pass over the `*.pdf` directly in DIR (default: the save folder), sorted by name.
+
+The OCR itself is §15.4–§15.7: same models, same merge, same text layer, same 6-thread pool, one `Reader` for the whole run. What differs is where the page comes from and how the file is written.
+
+### 16.1 Decisions
+1. **Skipped PDFs** (ticket 29), each logged with its reason, never with text from the document: not a PDF, damaged or unreadable; encrypted; digitally signed (an update would void the signature); already done by ScanExpress (`/ScanExpressOCR`); already done by `inbox-ocr` (`/InboxOCR`; treated as done so the first `ocrdir` run does not redo an archive); has real text on any page (text drawn in a mode other than 3: born-digital; a mixed file is skipped whole, not page by page); modified in the last 30 s (still syncing); dotfiles. `--redo` overrides only the two "already done" reasons.
+2. **No backup copy.** The original bytes stay as the prefix of the file (the layer is an incremental update, §16.2) and `--redo` truncates back to them. (`inbox-ocr` kept a copy for 30 days.)
+3. **`ocr.enabled: false` stops only the scan flow.** The two commands run whenever typed.
+4. **`ocrdir` is one run, not a watcher.** A systemd user timer calls it, replacing `inbox-ocr.path` and `.timer`. A `flock` allows one run at a time; a second says so and exits 0.
+5. **Not recursive** unless `-r`. Symlinks are never followed out of the folder.
+6. **Pages are read as rendered.** No §6 enhancement and no §7 rotation; a sideways page gets poor text (§15.4).
+
+### 16.2 Writing
+- The layer is appended as an **incremental update** after the last `%%EOF`; the original bytes are never changed. `/Info` gets `/ScanExpressOCR` (version, time) and `/ScanExpressOCRBase` (the original length). `--redo` truncates to the base (after checking the bytes before it against a hash kept in the marker) and runs again; for an `inbox-ocr` file it uses `/InboxOCRBase`.
+- Page boxes map to the page's own coordinates: crop box, `/Rotate`, `/UserUnit`. The page's rotation is kept. The new content is wrapped in `q … Q`.
+- **Commit** as `inbox-ocr` did: write a hidden temp file beside the target, verify it (same page count, sizes and rotations, marker present, original bytes are the prefix), fsync, check the original's mtime and size did not change meanwhile (else leave it: "changed while reading"), rename over it, fsync the folder, keep the mode. On error or panic the original is untouched and the temp file removed (§15.6 in spirit).
+- A page with no text found is not an error.
+
+### 16.3 Output and exit
+One line per file (`done`, `skipped: reason`, `failed: error`), then a total. Exit 1 if any file failed, else 0. A failing file never stops the others. `--dry-run` lists go or skipped, and writes nothing. Models load only when a file needs OCR. Log time and line count per page, never text (§13).
+
+### 16.4 Open
+- [open] Page renderer (ticket 26): direct image read for single-image pages, a renderer for the rest; the choice, and what it adds to §14, are the user's.
+- [open] Acceptance (ticket 33): fixtures as image-only PDFs give at least the `text.txt` strings of the script's output, losses listed and approved; the user's trial on a copy of the inbox.

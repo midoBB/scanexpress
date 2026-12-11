@@ -33,5 +33,21 @@ Spec: [TRUTH.md §15](../TRUTH.md#15-ocr-text-layer). 19 can run alongside 15–
 | 20 | [Invisible text layer in the PDF writer](20-searchable-pdf.md) | 19 |
 | 21 | [OCR in the scan flow](21-ocr-pipeline.md) | 18, 20 |
 | 22 | [Parity acceptance](22-ocr-acceptance.md) | 21 |
-| 23 | [Retire inbox-ocr](23-retire-inbox-ocr.md) | 22 |
+| 23 | [Retire inbox-ocr](23-retire-inbox-ocr.md) | 22, 33 |
 | 24 | [Auto-rotation limits on the OCR fixtures](24-rotation-limits.md) | — |
+
+## Standalone OCR (`ocr`, `ocrdir`)
+
+Spec: ticket 25 writes TRUTH.md §16 (reverses part of §3 and §15.1). 26 and 27 can run in parallel once 25 is agreed; 29 needs only 27's reader.
+
+| # | Ticket | Depends on |
+|---|--------|-----------|
+| 25 | [Spec: standalone OCR](25-standalone-ocr-spec.md) | — |
+| 26 | [Rendering the pages of an existing PDF](26-pdf-page-rendering.md) | 25 |
+| 27 | [Reading a PDF and appending to it](27-pdf-incremental-append.md) | 25 |
+| 28 | [Text layer on an existing page](28-text-layer-existing-pages.md) | 27 |
+| 29 | [Which PDFs to leave alone](29-skip-gates.md) | 27 |
+| 30 | [`scanexpress ocr FILE...`](30-ocr-command.md) | 26, 28, 29 |
+| 31 | [`--redo`](31-ocr-redo.md) | 30 |
+| 32 | [`scanexpress ocrdir DIR`](32-ocrdir-command.md) | 30 |
+| 33 | [Standalone OCR acceptance](33-standalone-ocr-acceptance.md) | 30, 31, 32 |
