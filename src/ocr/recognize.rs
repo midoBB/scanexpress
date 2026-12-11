@@ -109,7 +109,7 @@ impl Recognizer {
 /// The line a box holds, upright: its minimum-area rectangle warped to a
 /// rectangle (PaddleX's `get_minarea_rect_crop`), and turned a quarter
 /// anticlockwise if it is much taller than wide. `None` if it has no area.
-pub fn crop(page: &Mat, quad: Quad) -> opencv::Result<Option<Mat>> {
+fn crop(page: &Mat, quad: Quad) -> opencv::Result<Option<Mat>> {
     let points: Vector<Point> = quad.into_iter().collect();
     let corners = corners(imgproc::min_area_rect(&points)?)?;
 
@@ -396,7 +396,7 @@ mod tests {
                 "{}: {count} crops, worst mean difference {worst:.4} levels",
                 dir.display()
             );
-            if worst > 1.0 {
+            if worst > 0.0 {
                 problems.push(format!("{}: crops differ by {worst} levels", dir.display()));
             }
         }
