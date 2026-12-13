@@ -7,3 +7,6 @@ target/
 # Real scans of personal documents, never committed (TRUTH.md §10)
 fixtures/private/
 dist/
+
+# Local scratch files, e.g. the retired inbox_ocr.py
+tmp/
