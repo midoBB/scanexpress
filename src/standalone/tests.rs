@@ -1,13 +1,12 @@
 use std::{
+    collections::HashMap,
     fs::{self, File},
     time::{Duration, SystemTime},
 };
 
 use anyhow::bail;
-use flate2::{Compression, write::ZlibEncoder};
 use opencv::{
     core::{self, Mat, Scalar},
-    imgproc,
     prelude::*,
 };
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref};
@@ -873,11 +872,7 @@ fn image_only(page: &Mat, variant: &Variant) -> Vec<u8> {
         other => panic!("cannot turn by {other} degrees"),
     };
     let stored = rotate::apply(page, back).unwrap();
-    let mut rgb = Mat::default();
-    imgproc::cvt_color_def(&stored, &mut rgb, imgproc::COLOR_BGR2RGB).unwrap();
-    let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
-    zlib.write_all(rgb.data_bytes().unwrap()).unwrap();
-    let data = zlib.finish().unwrap();
+    let data = pdf::deflated_rgb(&stored).unwrap();
 
     let points = |pixels: i32| pixels as f32 * 72.0 / 300.0;
     let (width, height) = (points(stored.cols()), points(stored.rows()));
@@ -923,11 +918,47 @@ fn image_only(page: &Mat, variant: &Variant) -> Vec<u8> {
     pdf.finish()
 }
 
+/// The middle of each word that "pdftotext" finds once on the page at "path",
+/// in points of the page as shown.
+fn placed(path: &Path) -> HashMap<String, (f32, f32)> {
+    let output = std::process::Command::new("pdftotext")
+        .args(["-cropbox", "-bbox"])
+        .arg(path)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let mut words = HashMap::new();
+    for line in String::from_utf8(output.stdout).unwrap().lines() {
+        let Some(word) = line.trim().strip_prefix("<word ") else {
+            continue;
+        };
+        // xMin, yMin, xMax and yMax, then the word itself
+        let quoted: Vec<f32> = word
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let text = word[word.find('>').unwrap() + 1..].trim_end_matches("</word>");
+        let middle = ((quoted[0] + quoted[2]) / 2.0, (quoted[1] + quoted[3]) / 2.0);
+        words
+            .entry(text.to_owned())
+            .and_modify(|at| *at = None)
+            .or_insert(Some(middle));
+    }
+    words
+        .into_iter()
+        .filter_map(|(word, at)| Some((word, at?)))
+        .collect()
+}
+
 /// TRUTH.md §15.8 for the command (ticket 33): the fixtures as image-only
 /// PDFs, also turned by /Rotate and cut out by /CropBox, give `pdftotext` at
 /// least as many strings of `text.txt` as the inbox-ocr script's output of the
 /// same pages (`script.txt`). Run with `--nocapture` for the strings the
-/// script finds and this does not, which the user approves.
+/// script finds and this does not, which the user approves. The words must also
+/// lie where they do on the plain page.
 #[test]
 fn an_image_only_pdf_yields_as_many_strings_as_the_script() {
     use crate::{
@@ -987,7 +1018,9 @@ fn an_image_only_pdf_yields_as_many_strings_as_the_script() {
         let wanted = strings(&fs::read_to_string(folder.join("text.txt")).unwrap());
         let script = fs::read_to_string(folder.join("script.txt")).unwrap();
         let by_script = found(&script, &wanted);
-        let mut plain = Vec::new();
+        // the first variant is the plain page, which the others are held to
+        let plain = found(&pdftotext(&files[0]).unwrap(), &wanted);
+        let plain_words = placed(&files[0]);
         for ((variant, file), total) in VARIANTS.iter().zip(files).zip(&mut totals) {
             let text = pdftotext(file).unwrap();
             let by_us = found(&text, &wanted);
@@ -1002,12 +1035,8 @@ fn an_image_only_pdf_yields_as_many_strings_as_the_script() {
             );
             total.0 += by_us.len();
             total.1 += by_script.len();
-            if variant.name == "plain" {
-                for (_, string) in &lost {
-                    eprintln!("  lost: {string}");
-                }
-                plain = by_us;
-                continue;
+            for (_, string) in &lost {
+                eprintln!("  lost: {string}");
             }
             for (_, string) in plain.iter().filter(|s| !by_us.contains(s)) {
                 eprintln!("  not found, unlike in plain: {string}");
@@ -1015,6 +1044,22 @@ fn an_image_only_pdf_yields_as_many_strings_as_the_script() {
             for (_, string) in by_us.iter().filter(|s| !plain.contains(s)) {
                 eprintln!("  found, unlike in plain: {string}");
             }
+
+            let words = placed(file);
+            let mut off: Vec<f32> = plain_words
+                .iter()
+                .filter_map(|(word, (x, y))| {
+                    let (a, b) = words.get(word)?;
+                    Some((x - a).abs().max((y - b).abs()))
+                })
+                .collect();
+            off.sort_by(f32::total_cmp);
+            // nineteen in twenty: a word read differently may match another
+            assert!(
+                !off.is_empty() && off[off.len() * 19 / 20] < 3.0,
+                "{name} {}: the text is not where it is on the plain page",
+                variant.name
+            );
         }
     }
     for (variant, (ours, script)) in VARIANTS.iter().zip(totals) {

@@ -150,7 +150,7 @@ fn pdf_date(time: &ZonedDateTime) -> Result<Date> {
 }
 
 /// The pixels of an 8-bit BGR page as a zlib stream of RGB samples.
-fn deflated_rgb(page: &Mat) -> Result<Vec<u8>> {
+pub(crate) fn deflated_rgb(page: &Mat) -> Result<Vec<u8>> {
     let mut rgb = Mat::default();
     imgproc::cvt_color_def(page, &mut rgb, imgproc::COLOR_BGR2RGB)?;
     let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());

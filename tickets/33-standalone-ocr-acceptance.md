@@ -14,6 +14,7 @@
 
 **Not accepted yet:** the user's approval and hand checks are open.
 
-- Fixture test (`an_image_only_pdf_yields_as_many_strings_as_the_script`): 171 strings found against the script's 165, the same total upright, with `/Rotate` 90, 180 and 270, cropped, and cropped and turned. Upright, 9 strings the script finds are lost; the lists name text of private documents, so they are not committed (run the test with `--nocapture`).
+- Fixture test (`an_image_only_pdf_yields_as_many_strings_as_the_script`): 171 strings found against the script's 165, the same total upright, with `/Rotate` 90, 180 and 270, cropped, and cropped and turned. The script's output is of the upright, uncropped pages only, and every variant is compared with it. Words lie where they do on the plain page. Upright, 9 strings the script finds are lost; the lists name text of private documents, so they are not committed (run the test with `--nocapture`).
+- The inbox runs below were made by Claude Code on a copy; they are not the user's trial.
 - Copy of the inbox, top level: all skipped as done by `inbox-ocr`. With `--redo`: the marked files were done (a few seconds a page); an invisible layer that is not marked was skipped.
 - Same copy with `-r --dry-run`: some files to do and others skipped, including damaged ones (data after the last `%%EOF`) and encrypted ones.
