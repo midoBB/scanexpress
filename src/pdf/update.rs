@@ -212,8 +212,10 @@ impl Update {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unstrippable {
     /// The bytes before our base are not the ones the marker's hash is of,
-    /// or the marker has no base or hash.
+    /// or the marker has no base.
     Mismatch,
+    /// Our marker with no hash: a layer written before it kept one.
+    NoHash,
     /// Something was appended after the layer: cutting would lose it.
     ChangedSince,
     /// No cut gives back an unmarked file with the same pages.
@@ -241,7 +243,7 @@ pub fn strip(bytes: &[u8]) -> Result<&[u8], Unstrippable> {
         .and_then(|prev| usize::try_from(prev).ok());
     let base = if ours {
         let base = marker_base(&file.doc).ok().flatten().ok_or(Mismatch)?;
-        let hash = hash.and_then(|h| h.as_string().ok()).ok_or(Mismatch)?;
+        let hash = hash.and_then(|h| h.as_string().ok()).ok_or(NoHash)?;
         let kept = bytes.get(..base).ok_or(Mismatch)?;
         if sha256(kept) != hash {
             return Err(Mismatch);

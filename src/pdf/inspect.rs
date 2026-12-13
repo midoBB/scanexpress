@@ -43,6 +43,7 @@ pub enum Reason {
     RealText,
     InvisibleText,
     RedoMismatch,
+    RedoNoHash,
     RedoChangedSince,
     RedoNoOriginal,
 }
@@ -51,6 +52,7 @@ impl From<Unstrippable> for Reason {
     fn from(why: Unstrippable) -> Self {
         match why {
             Unstrippable::Mismatch => Self::RedoMismatch,
+            Unstrippable::NoHash => Self::RedoNoHash,
             Unstrippable::ChangedSince => Self::RedoChangedSince,
             Unstrippable::NoOriginal => Self::RedoNoOriginal,
         }
@@ -70,8 +72,11 @@ impl fmt::Display for Reason {
             Self::DoneByScanExpress => "already done by ScanExpress",
             Self::DoneByInboxOcr => "already done by inbox-ocr",
             Self::RealText => "already has text (not an image-only scan)",
-            Self::InvisibleText => "already has an invisible text layer from elsewhere",
+            Self::InvisibleText => {
+                "already has an invisible text layer (not marked by ScanExpress or inbox-ocr)"
+            }
             Self::RedoMismatch => "cannot redo: the original bytes do not match the layer's record",
+            Self::RedoNoHash => "cannot redo: its layer predates the record of the original",
             Self::RedoChangedSince => "cannot redo: changed after its text layer was added",
             Self::RedoNoOriginal => "cannot redo: the original cannot be recovered",
         })

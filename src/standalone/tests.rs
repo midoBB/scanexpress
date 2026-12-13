@@ -524,7 +524,8 @@ fn assert_redo_refused(bytes: &[u8], reason: &str) {
 
 const MISMATCH: &str = "cannot redo: the original bytes do not match the layer's record";
 const CHANGED_SINCE: &str = "cannot redo: changed after its text layer was added";
-const INVISIBLE: &str = "already has an invisible text layer from elsewhere";
+const INVISIBLE: &str =
+    "already has an invisible text layer (not marked by ScanExpress or inbox-ocr)";
 
 #[test]
 fn redo_refuses_our_layer_when_the_original_bytes_are_not_the_hashed_ones() {
@@ -536,7 +537,10 @@ fn redo_refuses_our_layer_when_the_original_bytes_are_not_the_hashed_ones() {
     assert_redo_refused(&altered, MISMATCH);
     // A layer from before the marker kept a hash.
     let unhashed = renamed(&ours, "ScanExpressOCRHash", "ScanExpressOCRHasX");
-    assert_redo_refused(&unhashed, MISMATCH);
+    assert_redo_refused(
+        &unhashed,
+        "cannot redo: its layer predates the record of the original",
+    );
 }
 
 #[test]
