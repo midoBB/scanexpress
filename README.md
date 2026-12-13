@@ -98,13 +98,14 @@ are skipped. `--lang fr,ar` sets the languages, and `--redo` replaces a layer
 that ScanExpress or inbox-ocr added.
 
 `ocrdir` reads the files named `*.pdf` in one folder. `-r` adds its subfolders,
-except hidden ones; links that lead out of the folder are not followed.
+except hidden ones; symbolic links are skipped.
 `--dry-run` lists what it would do and writes nothing. Only one run happens at a
 time: a second one says so and exits.
 
 ### Running it from a timer
 
-These user units take the place of `inbox-ocr`. Put them in
+These user units take the place of `inbox-ocr`. Disable its `.path` and
+`.timer` first: the two do not know of each other. Put the new ones in
 `~/.config/systemd/user/`; `ExecStart` is where `make install` puts the binary.
 
 `scanexpress-ocrdir.service`:
@@ -139,6 +140,9 @@ systemctl --user daemon-reload
 systemctl --user enable --now scanexpress-ocrdir.timer
 journalctl --user -u scanexpress-ocrdir   # what each run did
 ```
+
+User timers run only while you are logged in, unless you turn on
+`loginctl enable-linger`.
 
 A path unit is not enough on its own: it fires as soon as a file appears, the
 30-second rule skips that file, and nothing fires again.

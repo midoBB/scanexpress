@@ -58,7 +58,7 @@ pub fn run(files: &[PathBuf], languages: Vec<Model>, redo: bool, out: &mut dyn W
         let outcome = process(file, SystemTime::now(), redo, &mut read);
         tally.report(file, outcome, out);
     }
-    tally.total(false, out);
+    tally.total(Total::Ocr, out);
     !tally.failed.is_empty()
 }
 
@@ -115,17 +115,25 @@ fn pass(
     for found in folder::list(dir, options.recursive)? {
         let now = start + started.elapsed();
         let outcome = match &found {
-            Found::Pdf(path) if options.dry_run => match inspect(path, now, options.redo) {
-                Verdict::Go => Outcome::Go,
-                Verdict::Skip(reason) => Outcome::Skipped(reason.to_string()),
-            },
+            // Asked just before the file is read, not when it was listed.
+            Found::Pdf(path) if path.is_symlink() => Outcome::Skipped("a symbolic link".into()),
+            Found::Pdf(path) if options.dry_run => guarded(path, || {
+                Ok(match inspect(path, now, options.redo) {
+                    Verdict::Go => Outcome::Go,
+                    Verdict::Skip(reason) => Outcome::Skipped(reason.to_string()),
+                })
+            }),
             Found::Pdf(path) => process(path, now, options.redo, read),
-            Found::Outside(_) => Outcome::Skipped("a link out of the folder".into()),
             Found::Unlisted(_, error) => Outcome::Failed(error.clone()),
         };
         tally.report(found.path(), outcome, out);
     }
-    tally.total(options.dry_run, out);
+    let total = if options.dry_run {
+        Total::DryRun
+    } else {
+        Total::Ocrdir
+    };
+    tally.total(total, out);
     Ok(!tally.failed.is_empty())
 }
 
@@ -141,6 +149,15 @@ fn engine_reader(languages: Vec<Model>) -> impl FnMut(&Mat, u32) -> Result<Vec<L
         kept = Some(engine);
         lines
     }
+}
+
+/// Which command the last line is for.
+#[derive(Debug, Clone, Copy)]
+enum Total {
+    Ocr,
+    /// Names the files that failed.
+    Ocrdir,
+    DryRun,
 }
 
 #[derive(Default)]
@@ -175,16 +192,18 @@ impl Tally {
         say(&format!("{}: {line}", file.display()), out);
     }
 
-    fn total(&self, dry_run: bool, out: &mut dyn Write) {
+    fn total(&self, kind: Total, out: &mut dyn Write) {
         let (go, done, skipped, failed) = (self.go, self.done, self.skipped, self.failed.len());
         let files = go + done + skipped + failed;
-        let mut total = if dry_run {
-            format!("{files} files: {go} to do, {skipped} skipped")
-        } else {
-            format!("{files} files: {done} done, {skipped} skipped, {failed} failed")
+        let mut total = match kind {
+            Total::DryRun => format!("{files} files: {go} to do, {skipped} skipped"),
+            Total::Ocr | Total::Ocrdir => {
+                format!("{files} files: {done} done, {skipped} skipped, {failed} failed")
+            }
         };
-        if failed > 0 {
-            if dry_run {
+        if failed > 0 && !matches!(kind, Total::Ocr) {
+            // A dry run can fail too: a subfolder it cannot list.
+            if matches!(kind, Total::DryRun) {
                 total += &format!(", {failed} failed");
             }
             let names: Vec<String> = self
@@ -207,7 +226,13 @@ fn say(line: &str, out: &mut dyn Write) {
 }
 
 fn process(path: &Path, now: SystemTime, redo: bool, read: &mut Reader) -> Outcome {
-    match catch_unwind(AssertUnwindSafe(|| try_process(path, now, redo, read))) {
+    guarded(path, || try_process(path, now, redo, read))
+}
+
+/// What "work" on the file at "path" came to; an error or a panic is that
+/// file's failure and no one else's.
+fn guarded(path: &Path, work: impl FnOnce() -> Result<Outcome>) -> Outcome {
+    match catch_unwind(AssertUnwindSafe(work)) {
         Ok(Ok(outcome)) => outcome,
         Ok(Err(e)) => Outcome::Failed(format!("{e:#}")),
         Err(payload) => {
@@ -223,13 +248,18 @@ fn process(path: &Path, now: SystemTime, redo: bool, read: &mut Reader) -> Outco
 }
 
 fn try_process(path: &Path, now: SystemTime, redo: bool, read: &mut Reader) -> Result<Outcome> {
+    // Writes go to the file a link points at, not over the link. Its size and
+    // time are taken before anything is looked at, so that a change from here
+    // on is seen.
+    let target = fs::canonicalize(path);
+    let stamp = target.as_ref().ok().map(|target| commit::Stamp::of(target));
     if let Verdict::Skip(reason) = inspect(path, now, redo) {
         return Ok(Outcome::Skipped(reason.to_string()));
     }
-    // Writes go to the file a link points at, not over the link.
-    let target = fs::canonicalize(path).context("cannot find the file")?;
-    // Taken before the bytes are, so that a change after it is seen.
-    let stamp = commit::Stamp::of(&target).context("cannot read the file's size and time")?;
+    let target = target.context("cannot find the file")?;
+    let stamp = stamp
+        .context("cannot find the file")?
+        .context("cannot read the file's size and time")?;
     let current = fs::read(&target).context("cannot read the file")?;
     if current.len() as u64 != stamp.len() {
         return Ok(Outcome::Skipped(CHANGED.into()));

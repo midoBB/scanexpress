@@ -53,8 +53,8 @@ enum Command {
     /// Add a text layer to every PDF in a folder, one pass
     ///
     /// Prints what "ocr" does, for each file named *.pdf in the folder. Links
-    /// that lead out of it are not followed. Only one run at a time: a second
-    /// one says so and does nothing.
+    /// are not followed. Only one run at a time: a second one says so and does
+    /// nothing.
     Ocrdir {
         /// The folder (default: the config's save folder)
         dir: Option<PathBuf>,

@@ -393,6 +393,19 @@ fn the_run_reports_each_file_and_whether_any_failed() {
     assert!(!failed);
 }
 
+#[test]
+fn the_total_of_ocr_counts_failures_without_naming_them() {
+    let mut tally = Tally::default();
+    let mut out = Vec::new();
+    tally.report(Path::new("a.pdf"), Outcome::Failed("no".into()), &mut out);
+    tally.total(Total::Ocr, &mut out);
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.ends_with("1 files: 0 done, 0 skipped, 1 failed\n"),
+        "{out}"
+    );
+}
+
 /// The done-when of ticket 30: a scan of ScanExpress's own, read by the
 /// command, gives `pdftotext` the strings of `text.txt`; as many as the
 /// layer written at scan time does.
@@ -792,7 +805,7 @@ fn subfolders_are_read_only_when_asked_and_never_hidden_ones() {
 }
 
 #[test]
-fn a_link_out_of_the_folder_is_never_followed() {
+fn a_linked_pdf_is_skipped_and_a_linked_folder_is_not_entered() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -800,10 +813,6 @@ fn a_link_out_of_the_folder_is_never_followed() {
     let before = fs::read(&file).unwrap();
     std::os::unix::fs::symlink(&file, root.join("link.pdf")).unwrap();
     std::os::unix::fs::symlink(outside.path(), root.join("away")).unwrap();
-    // A link that stays inside is as good as the file.
-    fs::create_dir(root.join("sub")).unwrap();
-    scan(root, "sub/near.pdf", 1);
-    std::os::unix::fs::symlink(root.join("sub/near.pdf"), root.join("near.pdf")).unwrap();
 
     let recursive = Options {
         recursive: true,
@@ -811,12 +820,14 @@ fn a_link_out_of_the_folder_is_never_followed() {
     };
     let (out, failed, read) = pass_now(root, recursive);
     assert!(
-        out.contains("link.pdf: skipped: a link out of the folder\n"),
+        out.contains("link.pdf: skipped: a symbolic link\n"),
         "{out}"
     );
-    assert!(out.contains("near.pdf: done\n"), "{out}");
-    assert!(!out.contains("far.pdf"), "{out}");
+    assert!(
+        out.ends_with("1 files: 0 done, 1 skipped, 0 failed\n"),
+        "{out}"
+    );
     assert!(!failed);
-    assert_eq!(read, 1);
+    assert_eq!(read, 0);
     assert_eq!(fs::read(&file).unwrap(), before);
 }

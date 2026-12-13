@@ -318,7 +318,7 @@ The OCR itself is §15.4–§15.7: same models, same merge, same text layer, sam
 2. **No backup copy.** The original bytes stay as the prefix of the file (the layer is an incremental update, §16.2) and `--redo` truncates back to them. (`inbox-ocr` kept a copy for 30 days.)
 3. **`ocr.enabled: false` stops only the scan flow.** The two commands run whenever typed.
 4. **`ocrdir` is one run, not a watcher.** A systemd user timer calls it, replacing `inbox-ocr.path` and `.timer`. A `flock` allows one run at a time; a second says so and exits 0.
-5. **Not recursive** unless `-r`, and then not into hidden or linked subfolders. Symlinks are never followed out of the folder: a linked PDF is read only if what it points at is inside, else it is skipped as "a link out of the folder".
+5. **Not recursive** unless `-r`, and then not into hidden or linked subfolders. Symlinks are never followed out of the folder: a linked PDF is skipped as "a symbolic link" (what it points at is read if it is itself in the pass).
 6. **Pages are read as rendered.** No §6 enhancement and no §7 rotation; a sideways page gets poor text (§15.4).
 
 ### 16.2 Writing
