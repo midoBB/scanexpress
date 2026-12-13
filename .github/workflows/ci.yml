@@ -19,12 +19,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # poppler-utils lets the PDF tests run. The tests on private scans skip
+      # poppler-utils and qpdf let the PDF tests run. The tests on private scans skip
       # themselves, as the scans are never committed.
-      - name: Install OpenCV, clang and poppler
+      - name: Install OpenCV, clang, poppler and qpdf
         run: |
           sudo apt-get update
-          sudo apt-get install -y libopencv-dev clang libclang-dev poppler-utils
+          sudo apt-get install -y libopencv-dev clang libclang-dev poppler-utils qpdf
 
       - name: Install the pinned Rust
         uses: jdx/mise-action@v5
