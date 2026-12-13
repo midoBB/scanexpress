@@ -1,5 +1,5 @@
-//! `scanexpress ocr FILE...`: the text layer for PDFs that already exist
-//! (TRUTH.md §16, ticket 30).
+//! `scanexpress ocr FILE...` and `ocrdir [DIR]`: the text layer for PDFs that
+//! already exist (TRUTH.md §16, tickets 30 and 32).
 //!
 //! Each file is decided on by [`inspect`], read page by page (MuPDF renders it
 //! at 200 dpi, §16.4), and gets the layer as an incremental update that
@@ -7,6 +7,7 @@
 //! checked. A file is never lost to OCR: on any error or panic it is as it was.
 
 mod commit;
+mod folder;
 mod render;
 
 use std::{
@@ -31,7 +32,7 @@ use crate::{
     },
 };
 
-use self::{commit::Committed, render::Pages};
+use self::{commit::Committed, folder::Found, render::Pages};
 
 /// The resolution pages are rendered and read at (§15.4).
 const DPI: u32 = 200;
@@ -40,68 +41,175 @@ const DPI: u32 = 200;
 type Reader<'a> = dyn FnMut(&Mat, u32) -> Result<Vec<Line>> + 'a;
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Outcome {
+enum Outcome {
+    /// A dry run's "would be done".
+    Go,
     Done,
     Skipped(String),
     Failed(String),
 }
 
-struct Finished {
-    outcome: Outcome,
-    /// The reader panicked, so what it holds may be broken.
-    panicked: bool,
-}
-
 /// Does each of "files" in turn and writes one line per file, then a total, to
 /// "out". Whether any file failed.
 pub fn run(files: &[PathBuf], languages: Vec<Model>, redo: bool, out: &mut dyn Write) -> bool {
-    let mut engine = Engine::new(languages.clone());
-    let (mut done, mut skipped, mut failed) = (0, 0, 0);
+    let mut read = engine_reader(languages);
+    let mut tally = Tally::default();
     for file in files {
-        let finished = process(file, SystemTime::now(), redo, &mut |page, dpi| {
-            engine.read(page, dpi)
-        });
-        if finished.panicked {
-            engine = Engine::new(languages.clone());
-        }
-        let line = match &finished.outcome {
+        let outcome = process(file, SystemTime::now(), redo, &mut read);
+        tally.report(file, outcome, out);
+    }
+    tally.total(false, out);
+    !tally.failed.is_empty()
+}
+
+/// What "ocrdir" was asked to do.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    pub recursive: bool,
+    pub redo: bool,
+    /// Only say what would be done.
+    pub dry_run: bool,
+}
+
+/// "ocrdir": one pass over the PDFs of "dir", like [`run`]. Unless it is a
+/// dry run, "lock" is held meanwhile, and a second run does nothing. Whether
+/// anything failed.
+pub fn run_folder(
+    dir: &Path,
+    options: Options,
+    languages: Vec<Model>,
+    lock: &Path,
+    out: &mut dyn Write,
+) -> Result<bool> {
+    let _lock = if options.dry_run {
+        None
+    } else {
+        let Some(held) = folder::lock(lock)? else {
+            let busy = "another ocrdir run is in progress; nothing done";
+            tracing::info!("{busy}");
+            writeln!(out, "{busy}")?;
+            return Ok(false);
+        };
+        Some(held)
+    };
+    pass(
+        dir,
+        options,
+        SystemTime::now(),
+        &mut engine_reader(languages),
+        out,
+    )
+}
+
+/// The pass itself. Files are judged against the clock at "start", moved on by
+/// the time the pass has taken.
+fn pass(
+    dir: &Path,
+    options: Options,
+    start: SystemTime,
+    read: &mut Reader,
+    out: &mut dyn Write,
+) -> Result<bool> {
+    let started = Instant::now();
+    let mut tally = Tally::default();
+    for found in folder::list(dir, options.recursive)? {
+        let now = start + started.elapsed();
+        let outcome = match &found {
+            Found::Pdf(path) if options.dry_run => match inspect(path, now, options.redo) {
+                Verdict::Go => Outcome::Go,
+                Verdict::Skip(reason) => Outcome::Skipped(reason.to_string()),
+            },
+            Found::Pdf(path) => process(path, now, options.redo, read),
+            Found::Outside(_) => Outcome::Skipped("a link out of the folder".into()),
+            Found::Unlisted(_, error) => Outcome::Failed(error.clone()),
+        };
+        tally.report(found.path(), outcome, out);
+    }
+    tally.total(options.dry_run, out);
+    Ok(!tally.failed.is_empty())
+}
+
+/// Reads pages with one [`Engine`], made when the first page needs it. One
+/// that panicked is dropped, as what it holds may be broken.
+fn engine_reader(languages: Vec<Model>) -> impl FnMut(&Mat, u32) -> Result<Vec<Line>> {
+    let mut kept = None;
+    move |page, dpi| {
+        let mut engine = kept
+            .take()
+            .unwrap_or_else(|| Engine::new(languages.clone()));
+        let lines = engine.read(page, dpi);
+        kept = Some(engine);
+        lines
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    go: usize,
+    done: usize,
+    skipped: usize,
+    failed: Vec<PathBuf>,
+}
+
+impl Tally {
+    /// Counts "outcome" and writes its line.
+    fn report(&mut self, file: &Path, outcome: Outcome, out: &mut dyn Write) {
+        let line = match outcome {
+            Outcome::Go => {
+                self.go += 1;
+                "go".to_owned()
+            }
             Outcome::Done => {
-                done += 1;
+                self.done += 1;
                 "done".to_owned()
             }
             Outcome::Skipped(reason) => {
-                skipped += 1;
+                self.skipped += 1;
                 format!("skipped: {reason}")
             }
             Outcome::Failed(error) => {
-                failed += 1;
+                self.failed.push(file.to_owned());
                 format!("failed: {error}")
             }
         };
-        let line = format!("{}: {}", file.display(), line.replace(['\n', '\r'], " "));
-        tracing::info!("{line}");
-        let _ = writeln!(out, "{line}");
+        say(&format!("{}: {line}", file.display()), out);
     }
-    let total = format!(
-        "{} files: {done} done, {skipped} skipped, {failed} failed",
-        files.len()
-    );
-    tracing::info!("{total}");
-    let _ = writeln!(out, "{total}");
-    let _ = out.flush();
-    failed > 0
+
+    fn total(&self, dry_run: bool, out: &mut dyn Write) {
+        let (go, done, skipped, failed) = (self.go, self.done, self.skipped, self.failed.len());
+        let files = go + done + skipped + failed;
+        let mut total = if dry_run {
+            format!("{files} files: {go} to do, {skipped} skipped")
+        } else {
+            format!("{files} files: {done} done, {skipped} skipped, {failed} failed")
+        };
+        if failed > 0 {
+            if dry_run {
+                total += &format!(", {failed} failed");
+            }
+            let names: Vec<String> = self
+                .failed
+                .iter()
+                .map(|file| file.display().to_string())
+                .collect();
+            total += &format!(": {}", names.join(", "));
+        }
+        say(&total, out);
+        let _ = out.flush();
+    }
 }
 
-fn process(path: &Path, now: SystemTime, redo: bool, read: &mut Reader) -> Finished {
+/// One line to "out" and to the log, whatever its parts hold.
+fn say(line: &str, out: &mut dyn Write) {
+    let line = line.replace(['\n', '\r'], " ");
+    tracing::info!("{line}");
+    let _ = writeln!(out, "{line}");
+}
+
+fn process(path: &Path, now: SystemTime, redo: bool, read: &mut Reader) -> Outcome {
     match catch_unwind(AssertUnwindSafe(|| try_process(path, now, redo, read))) {
-        Ok(Ok(outcome)) => Finished {
-            outcome,
-            panicked: false,
-        },
-        Ok(Err(e)) => Finished {
-            outcome: Outcome::Failed(format!("{e:#}")),
-            panicked: false,
-        },
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(e)) => Outcome::Failed(format!("{e:#}")),
         Err(payload) => {
             let what = payload
                 .downcast_ref::<&str>()
@@ -109,10 +217,7 @@ fn process(path: &Path, now: SystemTime, redo: bool, read: &mut Reader) -> Finis
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_default();
             tracing::error!("panic while reading {}: {what}", path.display());
-            Finished {
-                outcome: Outcome::Failed("OCR crashed (see the log); the file is unchanged".into()),
-                panicked: true,
-            }
+            Outcome::Failed("OCR crashed (see the log); the file is unchanged".into())
         }
     }
 }

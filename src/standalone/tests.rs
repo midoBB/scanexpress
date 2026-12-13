@@ -70,7 +70,7 @@ fn text_of(bytes: &[u8], page: i32) -> String {
         .unwrap()
 }
 
-fn run_with(path: &Path, read: &mut Reader) -> Finished {
+fn run_with(path: &Path, read: &mut Reader) -> Outcome {
     process(path, SystemTime::now(), false, read)
 }
 
@@ -80,7 +80,6 @@ fn redo(path: &Path, text: &str) -> Outcome {
     process(path, SystemTime::now(), true, &mut |_, _| {
         Ok(vec![line(text)])
     })
-    .outcome
 }
 
 fn skipped(reason: &str) -> Outcome {
@@ -97,7 +96,7 @@ fn redo_replaces_our_own_layer_on_the_original_bytes() {
     let path = scan(dir.path(), "a.pdf", 1);
     let original = fs::read(&path).unwrap();
     let first = run_with(&path, &mut |_, _| Ok(vec![line("OLDTEXT")]));
-    assert_eq!(first.outcome, Outcome::Done);
+    assert_eq!(first, Outcome::Done);
 
     assert_eq!(redo(&path, "NEWTEXT"), Outcome::Done);
 
@@ -145,7 +144,7 @@ fn a_scan_gets_its_text_layer_and_keeps_its_bytes() {
         seen.push((page.cols(), page.rows(), dpi));
         Ok(vec![line(&format!("Facture {}", seen.len()))])
     });
-    assert_eq!(finished.outcome, Outcome::Done);
+    assert_eq!(finished, Outcome::Done);
     // 60x80 points at 200 dpi (MuPDF rounds the edges outwards)
     assert_eq!(seen, [(167, 223, 200); 2]);
     let after = fs::read(&path).unwrap();
@@ -196,14 +195,14 @@ fn nothing_found_is_done_and_not_an_error() {
     let path = scan(dir.path(), "blank.pdf", 1);
     let before = fs::read(&path).unwrap();
     let finished = run_with(&path, &mut |_, _| Ok(Vec::new()));
-    assert_eq!(finished.outcome, Outcome::Done);
+    assert_eq!(finished, Outcome::Done);
     let after = fs::read(&path).unwrap();
     assert!(after.starts_with(&before));
     // Marked, so that the next run leaves it.
     age(&path);
     let again = run_with(&path, &mut |_, _| Ok(Vec::new()));
     assert_eq!(
-        again.outcome,
+        again,
         Outcome::Skipped("already done by ScanExpress".into())
     );
     assert_eq!(fs::read(&path).unwrap(), after);
@@ -234,8 +233,7 @@ fn every_failure_leaves_the_input_identical_and_no_temporary_file() {
             Ok(vec![line("x")])
         }
     });
-    assert!(!finished.panicked);
-    let Outcome::Failed(error) = finished.outcome else {
+    let Outcome::Failed(error) = finished else {
         panic!("not a failure")
     };
     assert!(
@@ -246,8 +244,7 @@ fn every_failure_leaves_the_input_identical_and_no_temporary_file() {
 
     // the reader panics
     let finished = run_with(&path, &mut |_, _| panic!("ort crashed"));
-    assert!(finished.panicked);
-    assert!(matches!(finished.outcome, Outcome::Failed(_)));
+    assert!(matches!(finished, Outcome::Failed(_)));
     intact(dir.path());
 }
 
@@ -264,7 +261,7 @@ fn a_file_changed_while_reading_is_left_as_its_writer_left_it() {
         std::io::Write::write_all(&mut file, b"\n% more").unwrap();
         Ok(vec![line("x")])
     });
-    assert_eq!(finished.outcome, Outcome::Skipped(CHANGED.into()));
+    assert_eq!(finished, Outcome::Skipped(CHANGED.into()));
     assert!(fs::read(&path).unwrap().ends_with(b"\n% more"));
     assert_eq!(names(dir.path()), ["a.pdf"]);
 }
@@ -298,11 +295,19 @@ fn the_check_rejects_a_file_without_the_text_it_should_have() {
 
 /// A one-page PDF whose page dictionary carries "extra", classic xref.
 fn raw_pdf(extra: &str) -> Vec<u8> {
+    raw_document("", extra, "0 g\n")
+}
+
+/// The same with "catalog" in the catalog and "content" as the page's stream.
+fn raw_document(catalog: &str, extra: &str, content: &str) -> Vec<u8> {
     let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R {extra} >>"),
-        "<< /Length 4 >>\nstream\n0 g\n\nendstream".to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
     ];
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
@@ -508,7 +513,7 @@ fn renamed(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
 fn done_by_us(dir: &Path) -> Vec<u8> {
     let path = scan(dir, "ours.pdf", 1);
     let done = run_with(&path, &mut |_, _| Ok(vec![line("OLDTEXT")]));
-    assert_eq!(done.outcome, Outcome::Done);
+    assert_eq!(done, Outcome::Done);
     fs::read(path).unwrap()
 }
 
@@ -571,7 +576,7 @@ fn an_unmarked_invisible_layer_is_skipped_with_and_without_redo() {
     age(&path);
     let before = fs::read(&path).unwrap();
     let plain = run_with(&path, &mut |_, _| Ok(vec![line("x")]));
-    assert_eq!(plain.outcome, skipped(INVISIBLE));
+    assert_eq!(plain, skipped(INVISIBLE));
     assert_eq!(redo(&path, "x"), skipped(INVISIBLE));
     assert_eq!(fs::read(&path).unwrap(), before);
 }
@@ -592,7 +597,226 @@ fn a_failed_redo_keeps_the_old_layer() {
     let finished = process(&path, SystemTime::now(), true, &mut |_, _| {
         bail!("model broke")
     });
-    assert!(matches!(finished.outcome, Outcome::Failed(_)));
+    assert!(matches!(finished, Outcome::Failed(_)));
     assert_eq!(fs::read(&path).unwrap(), ours);
     assert_eq!(names(dir.path()), ["ours.pdf"]);
+}
+
+/// One "ocrdir" pass at "now", with pages read as "x": what it printed,
+/// whether anything failed, and how many pages were read.
+fn pass_at(dir: &Path, options: Options, now: SystemTime) -> (String, bool, usize) {
+    let mut read = 0;
+    let mut out = Vec::new();
+    let failed = pass(
+        dir,
+        options,
+        now,
+        &mut |_, _| {
+            read += 1;
+            Ok(vec![line("x")])
+        },
+        &mut out,
+    )
+    .unwrap();
+    (String::from_utf8(out).unwrap(), failed, read)
+}
+
+fn pass_now(dir: &Path, options: Options) -> (String, bool, usize) {
+    pass_at(dir, options, SystemTime::now())
+}
+
+fn put(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, bytes).unwrap();
+    age(&path);
+    path
+}
+
+/// The files below "dir" and their bytes.
+fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    names(dir)
+        .into_iter()
+        .filter(|name| dir.join(name).is_file())
+        .map(|name| (name.clone(), fs::read(dir.join(name)).unwrap()))
+        .collect()
+}
+
+/// The done-when folder of ticket 32.
+#[test]
+fn a_folder_pass_names_each_pdf_ocrs_only_the_scan_and_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let done = done_by_us(root);
+    fs::remove_file(root.join("ours.pdf")).unwrap();
+    put(root, "done.pdf", &done);
+    scan(root, "plain.pdf", 1);
+    put(
+        root,
+        "signed.pdf",
+        &raw_document("/AcroForm << /SigFlags 3 /Fields [] >>", "", "0 g\n"),
+    );
+    put(
+        root,
+        "born.PDF",
+        &raw_document("", "", "BT /F 12 Tf 10 10 Td (Hello) Tj ET\n"),
+    );
+    put(root, ".hidden.pdf", b"%PDF-1.4");
+    put(root, "text.pdf", b"only text");
+    // Not named as a PDF: not looked at.
+    put(root, "notes.txt", b"only text");
+
+    let (out, failed, read) = pass_now(root, Options::default());
+    let at = |name: &str| root.join(name).display().to_string();
+    let expected = [
+        format!(
+            "{}: skipped: hidden file (name starts with a dot)",
+            at(".hidden.pdf")
+        ),
+        format!(
+            "{}: skipped: already has text (not an image-only scan)",
+            at("born.PDF")
+        ),
+        format!("{}: skipped: already done by ScanExpress", at("done.pdf")),
+        format!("{}: done", at("plain.pdf")),
+        format!(
+            "{}: skipped: digitally signed, an update would void the signature",
+            at("signed.pdf")
+        ),
+        format!("{}: skipped: not a PDF", at("text.pdf")),
+        "6 files: 1 done, 5 skipped, 0 failed".to_owned(),
+    ];
+    assert_eq!(out.lines().collect::<Vec<_>>(), expected);
+    assert!(!failed);
+    assert_eq!(read, 1);
+
+    // Later, so that the file just written is not taken for one still syncing.
+    let before = contents(root);
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    let (out, failed, read) = pass_at(root, Options::default(), later);
+    assert!(
+        out.contains("plain.pdf: skipped: already done by ScanExpress"),
+        "{out}"
+    );
+    assert!(
+        out.ends_with("6 files: 0 done, 6 skipped, 0 failed\n"),
+        "{out}"
+    );
+    assert!(!failed);
+    assert_eq!(read, 0);
+    assert_eq!(contents(root), before);
+}
+
+#[test]
+fn a_dry_run_says_go_or_why_not_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    scan(root, "a.pdf", 1);
+    put(root, "b.pdf", b"only text");
+    let before = contents(root);
+    let dry = Options {
+        dry_run: true,
+        ..Options::default()
+    };
+    let (out, failed, read) = pass_now(root, dry);
+    assert_eq!(
+        out,
+        format!(
+            "{}: go\n{}: skipped: not a PDF\n2 files: 1 to do, 1 skipped\n",
+            root.join("a.pdf").display(),
+            root.join("b.pdf").display()
+        )
+    );
+    assert!(!failed);
+    assert_eq!(read, 0);
+    assert_eq!(contents(root), before);
+}
+
+#[test]
+fn a_file_that_fails_does_not_stop_the_others_and_is_named_in_the_total() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    scan(root, "a.pdf", 1);
+    scan(root, "b.pdf", 1);
+    let mut calls = 0;
+    let mut out = Vec::new();
+    let failed = pass(
+        root,
+        Options::default(),
+        SystemTime::now(),
+        &mut |_, _| {
+            calls += 1;
+            if calls == 1 {
+                bail!("model broke")
+            }
+            Ok(vec![line("x")])
+        },
+        &mut out,
+    )
+    .unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(failed);
+    assert!(out.contains("b.pdf: done\n"), "{out}");
+    let total = format!(
+        "2 files: 1 done, 0 skipped, 1 failed: {}\n",
+        root.join("a.pdf").display()
+    );
+    assert!(out.ends_with(&total), "{out}");
+}
+
+#[test]
+fn subfolders_are_read_only_when_asked_and_never_hidden_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("sub/deeper")).unwrap();
+    fs::create_dir(root.join(".stversions")).unwrap();
+    scan(root, "sub/deeper/a.pdf", 1);
+    scan(root, ".stversions/old.pdf", 1);
+    scan(root, "z.pdf", 1);
+
+    let dry = Options {
+        dry_run: true,
+        ..Options::default()
+    };
+    let (out, _, _) = pass_now(root, dry);
+    assert!(out.ends_with("1 files: 1 to do, 0 skipped\n"), "{out}");
+    let (out, _, _) = pass_now(
+        root,
+        Options {
+            recursive: true,
+            ..dry
+        },
+    );
+    assert!(out.contains("sub/deeper/a.pdf: go"), "{out}");
+    assert!(!out.contains("old.pdf"), "{out}");
+    assert!(out.ends_with("2 files: 2 to do, 0 skipped\n"), "{out}");
+}
+
+#[test]
+fn a_link_out_of_the_folder_is_never_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = scan(outside.path(), "far.pdf", 1);
+    let before = fs::read(&file).unwrap();
+    std::os::unix::fs::symlink(&file, root.join("link.pdf")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("away")).unwrap();
+    // A link that stays inside is as good as the file.
+    fs::create_dir(root.join("sub")).unwrap();
+    scan(root, "sub/near.pdf", 1);
+    std::os::unix::fs::symlink(root.join("sub/near.pdf"), root.join("near.pdf")).unwrap();
+
+    let recursive = Options {
+        recursive: true,
+        ..Options::default()
+    };
+    let (out, failed, read) = pass_now(root, recursive);
+    assert!(
+        out.contains("link.pdf: skipped: a link out of the folder\n"),
+        "{out}"
+    );
+    assert!(out.contains("near.pdf: done\n"), "{out}");
+    assert!(!out.contains("far.pdf"), "{out}");
+    assert!(!failed);
+    assert_eq!(read, 1);
+    assert_eq!(fs::read(&file).unwrap(), before);
 }

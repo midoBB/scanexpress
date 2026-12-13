@@ -6,7 +6,7 @@ The old Go implementation was removed at cut-over (ticket 14); it remains in the
 
 Work is split into tickets under [`tickets/`](tickets/). Each ticket names the sections of this file it implements.
 
-**OCR (§15) is specified; only its inference runtime, models, text detection, line recognition, language merge and the PDF text layer are built; the scan flow does not call them yet. Standalone OCR of existing PDFs (§16, commands `ocr` and `ocrdir`) is specified and approved (ticket 25); `ocr FILE...` is built, with `--redo` (tickets 30 and 31); `ocrdir` is not.**
+**OCR (§15) is specified; only its inference runtime, models, text detection, line recognition, language merge and the PDF text layer are built; the scan flow does not call them yet. Standalone OCR of existing PDFs (§16, commands `ocr` and `ocrdir`) is specified and approved (ticket 25); `ocr FILE...` is built, with `--redo` (tickets 30 and 31), and so is `ocrdir` (ticket 32); their acceptance (ticket 33) is open.**
 
 ---
 
@@ -309,7 +309,7 @@ On the fixtures, ScanExpress's output yields to `pdftotext` at least as many `te
 Decided 2026-12-11: OCR of existing PDFs comes back, reversing §3 and §15.1 in part. Two commands, both plain-text (no TUI), neither needs `scanimage`:
 
 - `scanexpress ocr [--lang fr,ar] [--redo] FILE...`: OCR each file in place.
-- `scanexpress ocrdir [DIR] [-r] [--dry-run] [--lang fr,ar] [--redo]`: one pass over the `*.pdf` directly in DIR (default: the save folder), sorted by name.
+- `scanexpress ocrdir [DIR] [-r] [--dry-run] [--lang fr,ar] [--redo]`: one pass over the `*.pdf` (any case) directly in DIR (default: the save folder), sorted by name.
 
 The OCR itself is §15.4–§15.7: same models, same merge, same text layer, same 6-thread pool, one `Reader` for the whole run. What differs is where the page comes from and how the file is written.
 
@@ -318,7 +318,7 @@ The OCR itself is §15.4–§15.7: same models, same merge, same text layer, sam
 2. **No backup copy.** The original bytes stay as the prefix of the file (the layer is an incremental update, §16.2) and `--redo` truncates back to them. (`inbox-ocr` kept a copy for 30 days.)
 3. **`ocr.enabled: false` stops only the scan flow.** The two commands run whenever typed.
 4. **`ocrdir` is one run, not a watcher.** A systemd user timer calls it, replacing `inbox-ocr.path` and `.timer`. A `flock` allows one run at a time; a second says so and exits 0.
-5. **Not recursive** unless `-r`. Symlinks are never followed out of the folder.
+5. **Not recursive** unless `-r`, and then not into hidden or linked subfolders. Symlinks are never followed out of the folder: a linked PDF is read only if what it points at is inside, else it is skipped as "a link out of the folder".
 6. **Pages are read as rendered.** No §6 enhancement and no §7 rotation; a sideways page gets poor text (§15.4).
 
 ### 16.2 Writing
@@ -331,7 +331,7 @@ The OCR itself is §15.4–§15.7: same models, same merge, same text layer, sam
 - A render whose size differs from the page's crop box, `/Rotate` and `/UserUnit` by more than 2.5 px fails the file (the layer would land in the wrong place); a page over 100 megapixels at 200 dpi fails it too.
 
 ### 16.3 Output and exit
-One line per file (`FILE: done`, `FILE: skipped: reason`, `FILE: failed: error`; "changed while reading" is a skip), then a total (`3 files: 1 done, 1 skipped, 1 failed`). Exit 1 if any file failed, else 0. A failing file never stops the others. `--dry-run` lists go or skipped, and writes nothing. Models load only when a file needs OCR. Log time and line count per page, never text (§13).
+One line per file (`FILE: done`, `FILE: skipped: reason`, `FILE: failed: error`; "changed while reading" is a skip), then a total (`3 files: 1 done, 1 skipped, 1 failed`). Exit 1 if any file failed, else 0. A failing file never stops the others. `ocrdir` also names the failed files at the end of the total (`…, 1 failed: PATH`). `--dry-run` lists go or skipped (total: `2 files: 1 to do, 1 skipped`), writes nothing and takes no lock. The lock is `~/.local/state/scanexpress/ocrdir.lock`, one for all folders. Models load only when a file needs OCR. Log time and line count per page, never text (§13).
 
 ### 16.4 Open
 - Page renderer (ticket 26, decided by the user 2026-12-11): the `mupdf` crate renders every page, at 200 dpi by default (config). No direct image read, no subprocess. At the stored dpi it returns the scanner's pixels exactly; measurements in `docs/pdf-page-rendering.md`. It adds MuPDF, compiled from vendored source and linked statically (§14), and makes the distributed binary AGPL-3.0 (`licenses/`).

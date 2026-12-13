@@ -7,7 +7,11 @@ use tempfile::TempDir;
 /// Runs the binary with nothing on its PATH, and with its home, config, log and
 /// cache in a folder of its own.
 fn scanexpress(args: &[&str]) -> Output {
-    let home = TempDir::new().expect("temp dir");
+    scanexpress_in(&TempDir::new().expect("temp dir"), args)
+}
+
+/// The same with "home" kept by the caller.
+fn scanexpress_in(home: &TempDir, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_scanexpress"))
         .args(args)
         // An empty PATH entry means the current folder.
@@ -102,4 +106,63 @@ fn ocr_help_names_its_options() {
     assert!(output.status.success());
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(help.contains("--lang") && help.contains("--redo"), "{help}");
+}
+
+#[test]
+fn ocrdir_reads_the_save_folder_unless_told_another() {
+    let home = TempDir::new().unwrap();
+    let none = scanexpress_in(&home, &["ocrdir"]);
+    assert!(!none.status.success());
+    let error = String::from_utf8_lossy(&none.stderr);
+    assert!(error.contains("save folder"), "{error}");
+
+    let inbox = home.path().join("inbox");
+    std::fs::create_dir(&inbox).unwrap();
+    let text = old_file(&inbox, "notes.pdf", b"not a pdf");
+    let config = home.path().join("config/scanexpress");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.yaml"),
+        format!("save:\n  folder: {}\n", inbox.display()),
+    )
+    .unwrap();
+    let output = scanexpress_in(&home, &["ocrdir", "--dry-run"]);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "{}: skipped: not a PDF\n1 files: 0 to do, 1 skipped\n",
+            text.display()
+        )
+    );
+    assert!(!home.path().join("state/scanexpress/ocrdir.lock").exists());
+}
+
+#[test]
+fn a_second_ocrdir_run_says_so_and_touches_nothing() {
+    let home = TempDir::new().unwrap();
+    let inbox = TempDir::new().unwrap();
+    old_file(inbox.path(), "notes.pdf", b"not a pdf");
+    let folder = inbox.path().to_str().unwrap();
+    let state = home.path().join("state/scanexpress");
+    std::fs::create_dir_all(&state).unwrap();
+    // As the first run holds it.
+    let lock = std::fs::File::create(state.join("ocrdir.lock")).unwrap();
+    lock.lock().unwrap();
+
+    let second = scanexpress_in(&home, &["ocrdir", folder]);
+    assert!(second.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&second.stdout),
+        "another ocrdir run is in progress; nothing done\n"
+    );
+
+    drop(lock);
+    let next = scanexpress_in(&home, &["ocrdir", folder]);
+    let stdout = String::from_utf8_lossy(&next.stdout);
+    assert!(next.status.success());
+    assert!(
+        stdout.ends_with("1 files: 0 done, 1 skipped, 0 failed\n"),
+        "{stdout}"
+    );
 }

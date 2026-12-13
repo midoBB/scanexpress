@@ -13,7 +13,7 @@ mod ui;
 
 use std::{io, path::PathBuf, process::ExitCode};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
 
 use crate::config::Config;
@@ -50,6 +50,31 @@ enum Command {
         #[arg(long)]
         redo: bool,
     },
+    /// Add a text layer to every PDF in a folder, one pass
+    ///
+    /// Prints what "ocr" does, for each file named *.pdf in the folder. Links
+    /// that lead out of it are not followed. Only one run at a time: a second
+    /// one says so and does nothing.
+    Ocrdir {
+        /// The folder (default: the config's save folder)
+        dir: Option<PathBuf>,
+
+        /// Also read subfolders, except hidden ones
+        #[arg(short, long)]
+        recursive: bool,
+
+        /// Languages to read, in order of preference (default: the config's)
+        #[arg(long, value_delimiter = ',', value_name = "LANGUAGES")]
+        lang: Option<Vec<String>>,
+
+        /// Replace the text layer of files that ScanExpress or inbox-ocr did
+        #[arg(long)]
+        redo: bool,
+
+        /// List what would be done and why not, and write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 fn main() -> Result<ExitCode> {
@@ -70,6 +95,20 @@ fn main() -> Result<ExitCode> {
     match cli.command {
         None => run(&cli).map(|()| ExitCode::SUCCESS),
         Some(Command::Ocr { files, lang, redo }) => ocr(&files, lang.as_deref(), redo),
+        Some(Command::Ocrdir {
+            dir,
+            recursive,
+            lang,
+            redo,
+            dry_run,
+        }) => {
+            let options = standalone::Options {
+                recursive,
+                redo,
+                dry_run,
+            };
+            ocrdir(dir, lang.as_deref(), options)
+        }
     }
     .inspect_err(|e| tracing::error!("{e:#}"))
 }
@@ -86,17 +125,46 @@ fn run(cli: &Cli) -> Result<()> {
 /// OCR on for scans (§16.1).
 fn ocr(files: &[PathBuf], lang: Option<&[String]>, redo: bool) -> Result<ExitCode> {
     let config = Config::load(&Config::default_path()?)?;
-    let languages = match lang {
+    let languages = languages(&config, lang)?;
+    let failed = standalone::run(files, languages, redo, &mut io::stdout().lock());
+    Ok(exit_code(failed))
+}
+
+/// `ocrdir [DIR]`: like `ocr`, over a folder.
+fn ocrdir(
+    dir: Option<PathBuf>,
+    lang: Option<&[String]>,
+    options: standalone::Options,
+) -> Result<ExitCode> {
+    let config = Config::load(&Config::default_path()?)?;
+    let languages = languages(&config, lang)?;
+    let dir = match dir {
+        Some(dir) => dir,
+        None => config
+            .save_folder()
+            .context("no save folder yet: name a folder, or run scanexpress --select")?
+            .to_owned(),
+    };
+    let lock = log::default_path()?.with_file_name("ocrdir.lock");
+    let failed = standalone::run_folder(&dir, options, languages, &lock, &mut io::stdout().lock())?;
+    Ok(exit_code(failed))
+}
+
+/// `--lang`, or else the config's languages.
+fn languages(config: &Config, lang: Option<&[String]>) -> Result<Vec<ocr::Model>> {
+    match lang {
         Some(codes) => {
             let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
-            config::parse_languages("--lang", &codes)?
+            config::parse_languages("--lang", &codes)
         }
-        None => config.ocr_languages(),
-    };
-    let failed = standalone::run(files, languages, redo, &mut io::stdout().lock());
-    Ok(if failed {
+        None => Ok(config.ocr_languages()),
+    }
+}
+
+fn exit_code(failed: bool) -> ExitCode {
+    if failed {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
-    })
+    }
 }
