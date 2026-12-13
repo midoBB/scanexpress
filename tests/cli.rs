@@ -142,7 +142,9 @@ fn ocrdir_reads_the_save_folder_unless_told_another() {
 fn a_second_ocrdir_run_says_so_and_touches_nothing() {
     let home = TempDir::new().unwrap();
     let inbox = TempDir::new().unwrap();
-    old_file(inbox.path(), "notes.pdf", b"not a pdf");
+    // A file the run would otherwise write into.
+    let bytes: &[u8] = include_bytes!("../src/standalone/testdata/scan.pdf");
+    let scan = old_file(inbox.path(), "scan.pdf", bytes);
     let folder = inbox.path().to_str().unwrap();
     let state = home.path().join("state/scanexpress");
     std::fs::create_dir_all(&state).unwrap();
@@ -157,12 +159,13 @@ fn a_second_ocrdir_run_says_so_and_touches_nothing() {
         "another ocrdir run is in progress; nothing done\n"
     );
 
+    assert_eq!(std::fs::read(&scan).unwrap(), bytes);
+
+    // It was one to do: without the lock it is not passed over.
     drop(lock);
-    let next = scanexpress_in(&home, &["ocrdir", folder]);
-    let stdout = String::from_utf8_lossy(&next.stdout);
-    assert!(next.status.success());
-    assert!(
-        stdout.ends_with("1 files: 0 done, 1 skipped, 0 failed\n"),
-        "{stdout}"
+    let next = scanexpress_in(&home, &["ocrdir", "--dry-run", folder]);
+    assert_eq!(
+        String::from_utf8_lossy(&next.stdout),
+        format!("{}: go\n1 files: 1 to do, 0 skipped\n", scan.display())
     );
 }

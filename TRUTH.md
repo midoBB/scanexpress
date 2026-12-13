@@ -309,7 +309,7 @@ On the fixtures, ScanExpress's output yields to `pdftotext` at least as many `te
 Decided 2026-12-11: OCR of existing PDFs comes back, reversing §3 and §15.1 in part. Two commands, both plain-text (no TUI), neither needs `scanimage`:
 
 - `scanexpress ocr [--lang fr,ar] [--redo] FILE...`: OCR each file in place.
-- `scanexpress ocrdir [DIR] [-r] [--dry-run] [--lang fr,ar] [--redo]`: one pass over the `*.pdf` (any case) directly in DIR (default: the save folder), sorted by name.
+- `scanexpress ocrdir [DIR] [-r] [--dry-run] [--lang fr,ar] [--redo]`: one pass over the `*.pdf` (any case, [open]) directly in DIR (default: the save folder), sorted by name.
 
 The OCR itself is §15.4–§15.7: same models, same merge, same text layer, same 6-thread pool, one `Reader` for the whole run. What differs is where the page comes from and how the file is written.
 
@@ -318,7 +318,7 @@ The OCR itself is §15.4–§15.7: same models, same merge, same text layer, sam
 2. **No backup copy.** The original bytes stay as the prefix of the file (the layer is an incremental update, §16.2) and `--redo` truncates back to them. (`inbox-ocr` kept a copy for 30 days.)
 3. **`ocr.enabled: false` stops only the scan flow.** The two commands run whenever typed.
 4. **`ocrdir` is one run, not a watcher.** A systemd user timer calls it, replacing `inbox-ocr.path` and `.timer`. A `flock` allows one run at a time; a second says so and exits 0.
-5. **Not recursive** unless `-r`, and then not into hidden or linked subfolders. Symlinks are never followed out of the folder: a linked PDF is skipped as "a symbolic link" (what it points at is read if it is itself in the pass).
+5. **Not recursive** unless `-r`, and then not into hidden [open] or linked subfolders. Symlinks are never followed out of the folder: a linked PDF is skipped as "a symbolic link" (what it points at is read if it is itself in the pass), even when it points inside the folder [open].
 6. **Pages are read as rendered.** No §6 enhancement and no §7 rotation; a sideways page gets poor text (§15.4).
 
 ### 16.2 Writing
