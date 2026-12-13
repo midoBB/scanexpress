@@ -45,6 +45,10 @@ enum Command {
         /// Languages to read, in order of preference (default: the config's)
         #[arg(long, value_delimiter = ',', value_name = "LANGUAGES")]
         lang: Option<Vec<String>>,
+
+        /// Replace the text layer of files that ScanExpress or inbox-ocr did
+        #[arg(long)]
+        redo: bool,
     },
 }
 
@@ -65,7 +69,7 @@ fn main() -> Result<ExitCode> {
     }
     match cli.command {
         None => run(&cli).map(|()| ExitCode::SUCCESS),
-        Some(Command::Ocr { files, lang }) => ocr(&files, lang.as_deref()),
+        Some(Command::Ocr { files, lang, redo }) => ocr(&files, lang.as_deref(), redo),
     }
     .inspect_err(|e| tracing::error!("{e:#}"))
 }
@@ -78,9 +82,9 @@ fn run(cli: &Cli) -> Result<()> {
     ui::run(config, config_path, cli.select)
 }
 
-/// `ocr FILE...`: needs no scanner, and runs whether or not the config turns
+/// `ocr [--redo] FILE...`: needs no scanner, and runs whether or not the config turns
 /// OCR on for scans (§16.1).
-fn ocr(files: &[PathBuf], lang: Option<&[String]>) -> Result<ExitCode> {
+fn ocr(files: &[PathBuf], lang: Option<&[String]>, redo: bool) -> Result<ExitCode> {
     let config = Config::load(&Config::default_path()?)?;
     let languages = match lang {
         Some(codes) => {
@@ -89,7 +93,7 @@ fn ocr(files: &[PathBuf], lang: Option<&[String]>) -> Result<ExitCode> {
         }
         None => config.ocr_languages(),
     };
-    let failed = standalone::run(files, languages, &mut io::stdout().lock());
+    let failed = standalone::run(files, languages, redo, &mut io::stdout().lock());
     Ok(if failed {
         ExitCode::FAILURE
     } else {

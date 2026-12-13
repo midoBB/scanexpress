@@ -26,7 +26,7 @@ use crate::{
     ocr::{Engine, Line, Model},
     pdf::{
         self,
-        inspect::{Verdict, inspect},
+        inspect::{Reason, Verdict, inspect},
         update::{self, Geometry, Update},
     },
 };
@@ -54,11 +54,11 @@ struct Finished {
 
 /// Does each of "files" in turn and writes one line per file, then a total, to
 /// "out". Whether any file failed.
-pub fn run(files: &[PathBuf], languages: Vec<Model>, out: &mut dyn Write) -> bool {
+pub fn run(files: &[PathBuf], languages: Vec<Model>, redo: bool, out: &mut dyn Write) -> bool {
     let mut engine = Engine::new(languages.clone());
     let (mut done, mut skipped, mut failed) = (0, 0, 0);
     for file in files {
-        let finished = process(file, SystemTime::now(), &mut |page, dpi| {
+        let finished = process(file, SystemTime::now(), redo, &mut |page, dpi| {
             engine.read(page, dpi)
         });
         if finished.panicked {
@@ -92,8 +92,8 @@ pub fn run(files: &[PathBuf], languages: Vec<Model>, out: &mut dyn Write) -> boo
     failed > 0
 }
 
-fn process(path: &Path, now: SystemTime, read: &mut Reader) -> Finished {
-    match catch_unwind(AssertUnwindSafe(|| try_process(path, now, read))) {
+fn process(path: &Path, now: SystemTime, redo: bool, read: &mut Reader) -> Finished {
+    match catch_unwind(AssertUnwindSafe(|| try_process(path, now, redo, read))) {
         Ok(Ok(outcome)) => Finished {
             outcome,
             panicked: false,
@@ -117,22 +117,31 @@ fn process(path: &Path, now: SystemTime, read: &mut Reader) -> Finished {
     }
 }
 
-fn try_process(path: &Path, now: SystemTime, read: &mut Reader) -> Result<Outcome> {
-    if let Verdict::Skip(reason) = inspect(path, now, false) {
+fn try_process(path: &Path, now: SystemTime, redo: bool, read: &mut Reader) -> Result<Outcome> {
+    if let Verdict::Skip(reason) = inspect(path, now, redo) {
         return Ok(Outcome::Skipped(reason.to_string()));
     }
     // Writes go to the file a link points at, not over the link.
     let target = fs::canonicalize(path).context("cannot find the file")?;
     // Taken before the bytes are, so that a change after it is seen.
     let stamp = commit::Stamp::of(&target).context("cannot read the file's size and time")?;
-    let original = fs::read(&target).context("cannot read the file")?;
-    if original.len() as u64 != stamp.len() {
+    let current = fs::read(&target).context("cannot read the file")?;
+    if current.len() as u64 != stamp.len() {
         return Ok(Outcome::Skipped(CHANGED.into()));
     }
+    // What the layer goes on: with --redo, the file without the old one.
+    let original = if redo {
+        match update::strip(&current) {
+            Ok(original) => original,
+            Err(why) => return Ok(Outcome::Skipped(Reason::from(why).to_string())),
+        }
+    } else {
+        &current
+    };
 
-    let mut update = Update::open(&original)?;
+    let mut update = Update::open(original)?;
     let geometry = update.pages().to_vec();
-    let pages = Pages::open(&original)?;
+    let pages = Pages::open(original)?;
     ensure!(
         pages.count()? == geometry.len(),
         "MuPDF and the page tree disagree on the page count"
@@ -160,7 +169,7 @@ fn try_process(path: &Path, now: SystemTime, read: &mut Reader) -> Result<Outcom
             written == output.as_slice(),
             "the new file on the disk is not what was written"
         );
-        check(&original, written, &geometry, &text_on)
+        check(original, written, &geometry, &text_on)
     })?;
     Ok(match committed {
         Committed::Replaced => Outcome::Done,

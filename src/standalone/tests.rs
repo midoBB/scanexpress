@@ -71,7 +71,68 @@ fn text_of(bytes: &[u8], page: i32) -> String {
 }
 
 fn run_with(path: &Path, read: &mut Reader) -> Finished {
-    process(path, SystemTime::now(), read)
+    process(path, SystemTime::now(), false, read)
+}
+
+/// "ocr --redo" on "path", whose pages are all read as "text".
+fn redo(path: &Path, text: &str) -> Outcome {
+    age(path);
+    process(path, SystemTime::now(), true, &mut |_, _| {
+        Ok(vec![line(text)])
+    })
+    .outcome
+}
+
+fn skipped(reason: &str) -> Outcome {
+    Outcome::Skipped(reason.into())
+}
+
+fn count(bytes: &[u8], needle: &[u8]) -> usize {
+    bytes.windows(needle.len()).filter(|w| *w == needle).count()
+}
+
+#[test]
+fn redo_replaces_our_own_layer_on_the_original_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = scan(dir.path(), "a.pdf", 1);
+    let original = fs::read(&path).unwrap();
+    let first = run_with(&path, &mut |_, _| Ok(vec![line("OLDTEXT")]));
+    assert_eq!(first.outcome, Outcome::Done);
+
+    assert_eq!(redo(&path, "NEWTEXT"), Outcome::Done);
+
+    let after = fs::read(&path).unwrap();
+    assert!(after.starts_with(&original));
+    assert_eq!(count(&after, b"startxref"), 2);
+    let text = text_of(&after, 0);
+    assert!(
+        text.contains("NEWTEXT") && !text.contains("OLDTEXT"),
+        "{text}"
+    );
+}
+
+/// The files of "scripts/make-redo-fixture.py": a scan, and what "inbox-ocr"
+/// made of it.
+const SCAN: &[u8] = include_bytes!("testdata/scan.pdf");
+const INBOX_OCR: &[u8] = include_bytes!("testdata/inbox-ocr.pdf");
+
+#[test]
+fn redo_replaces_an_inbox_ocr_layer_on_the_original_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.pdf");
+    fs::write(&path, INBOX_OCR).unwrap();
+    assert!(text_of(INBOX_OCR, 0).contains("INBOXOLD"));
+
+    assert_eq!(redo(&path, "NEWTEXT"), Outcome::Done);
+
+    let after = fs::read(&path).unwrap();
+    assert!(after.starts_with(SCAN));
+    assert_eq!(count(&after, b"startxref"), 2);
+    let text = text_of(&after, 0);
+    assert!(
+        text.contains("NEWTEXT") && !text.contains("INBOXOLD"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -308,6 +369,7 @@ fn the_run_reports_each_file_and_whether_any_failed() {
     let failed = run(
         &[text.clone(), missing.clone()],
         vec![Model::French],
+        false,
         &mut out,
     );
     let out = String::from_utf8(out).unwrap();
@@ -381,6 +443,7 @@ fn a_scan_of_our_own_yields_the_text_txt_strings_to_pdftotext() {
         assert!(!run(
             std::slice::from_ref(&plain),
             languages.clone(),
+            false,
             &mut out
         ));
         let out = String::from_utf8(out).unwrap();
@@ -401,4 +464,131 @@ fn a_scan_of_our_own_yields_the_text_txt_strings_to_pdftotext() {
         command > 0 && command * 10 >= at_scan * 9,
         "{command} against {at_scan}"
     );
+}
+
+/// "bytes" with one more update, as a viewer that sets a title would add.
+fn with_later_update(bytes: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    let prev = text[text.rfind("startxref").unwrap() + 9..]
+        .split_whitespace()
+        .next()
+        .unwrap();
+    let entry = |key: &str| {
+        let value = &text[text.rfind(key).unwrap() + key.len()..];
+        value[..value.find('R').unwrap() + 1].trim().to_owned()
+    };
+    let (root, info) = (entry("/Root "), entry("/Info "));
+    let mut out = bytes.to_vec();
+    out.push(b'\n');
+    let at = out.len();
+    out.extend_from_slice(b"900 0 obj\n<< /Note (later) >>\nendobj\n");
+    let xref = out.len();
+    out.extend_from_slice(
+        format!(
+            "xref\n900 1\n{at:010} 00000 n \ntrailer\n<< /Size 901 /Root {root} /Info {info} /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// "bytes" with the "/Info" key "from" renamed, nothing else moved.
+fn renamed(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    assert_eq!(from.len(), to.len());
+    let mut out = bytes.to_vec();
+    let at = out
+        .windows(from.len())
+        .rposition(|w| w == from.as_bytes())
+        .unwrap();
+    out[at..at + to.len()].copy_from_slice(to.as_bytes());
+    out
+}
+
+/// What ScanExpress makes of a fresh scan.
+fn done_by_us(dir: &Path) -> Vec<u8> {
+    let path = scan(dir, "ours.pdf", 1);
+    let done = run_with(&path, &mut |_, _| Ok(vec![line("OLDTEXT")]));
+    assert_eq!(done.outcome, Outcome::Done);
+    fs::read(path).unwrap()
+}
+
+/// "--redo" on a file holding "bytes" says "reason" and leaves it.
+fn assert_redo_refused(bytes: &[u8], reason: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.pdf");
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(redo(&path, "NEWTEXT"), skipped(reason));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(names(dir.path()), ["a.pdf"]);
+}
+
+const MISMATCH: &str = "cannot redo: the original bytes do not match the layer's record";
+const CHANGED_SINCE: &str = "cannot redo: changed after its text layer was added";
+const INVISIBLE: &str = "already has an invisible text layer from elsewhere";
+
+#[test]
+fn redo_refuses_our_layer_when_the_original_bytes_are_not_the_hashed_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let ours = done_by_us(dir.path());
+    // The version in the header: still a PDF, but not the bytes that were hashed.
+    let mut altered = ours.clone();
+    altered[7] ^= 1;
+    assert_redo_refused(&altered, MISMATCH);
+    // A layer from before the marker kept a hash.
+    let unhashed = renamed(&ours, "ScanExpressOCRHash", "ScanExpressOCRHasX");
+    assert_redo_refused(&unhashed, MISMATCH);
+}
+
+#[test]
+fn redo_refuses_a_file_changed_after_its_layer_was_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let ours = done_by_us(dir.path());
+    assert_redo_refused(&with_later_update(&ours), CHANGED_SINCE);
+    assert_redo_refused(&with_later_update(INBOX_OCR), CHANGED_SINCE);
+}
+
+#[test]
+fn redo_finds_the_original_of_an_inbox_ocr_file_without_its_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.pdf");
+    let unbased = renamed(INBOX_OCR, "/InboxOCRBase", "/InboxOCRBasX");
+    fs::write(&path, unbased).unwrap();
+    assert_eq!(redo(&path, "NEWTEXT"), Outcome::Done);
+    assert!(fs::read(&path).unwrap().starts_with(SCAN));
+}
+
+#[test]
+fn an_unmarked_invisible_layer_is_skipped_with_and_without_redo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.pdf");
+    let pages = [colour(60, 80, [255.0; 3])];
+    let lines = [vec![line("elsewhere")]];
+    pdf::write(&path, &pages, 72, &SCANNED.parse().unwrap(), Some(&lines)).unwrap();
+    age(&path);
+    let before = fs::read(&path).unwrap();
+    let plain = run_with(&path, &mut |_, _| Ok(vec![line("x")]));
+    assert_eq!(plain.outcome, skipped(INVISIBLE));
+    assert_eq!(redo(&path, "x"), skipped(INVISIBLE));
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn redo_reads_a_file_that_was_never_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = scan(dir.path(), "a.pdf", 1);
+    assert_eq!(redo(&path, "NEWTEXT"), Outcome::Done);
+}
+
+#[test]
+fn a_failed_redo_keeps_the_old_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let ours = done_by_us(dir.path());
+    let path = dir.path().join("ours.pdf");
+    age(&path);
+    let finished = process(&path, SystemTime::now(), true, &mut |_, _| {
+        bail!("model broke")
+    });
+    assert!(matches!(finished.outcome, Outcome::Failed(_)));
+    assert_eq!(fs::read(&path).unwrap(), ours);
+    assert_eq!(names(dir.path()), ["ours.pdf"]);
 }

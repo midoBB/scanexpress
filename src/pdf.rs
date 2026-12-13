@@ -3,8 +3,6 @@
 mod font;
 pub mod inspect;
 mod layer;
-// strip is for --redo (ticket 31).
-#[allow(dead_code)]
 pub mod update;
 
 pub use self::layer::{add as add_text_layer, upright_size};

@@ -6,7 +6,7 @@ The old Go implementation was removed at cut-over (ticket 14); it remains in the
 
 Work is split into tickets under [`tickets/`](tickets/). Each ticket names the sections of this file it implements.
 
-**OCR (§15) is specified; only its inference runtime, models, text detection, line recognition, language merge and the PDF text layer are built; the scan flow does not call them yet. Standalone OCR of existing PDFs (§16, commands `ocr` and `ocrdir`) is specified and approved (ticket 25); `ocr FILE...` is built (ticket 30, without `--redo`); `ocrdir` and `--redo` are not.**
+**OCR (§15) is specified; only its inference runtime, models, text detection, line recognition, language merge and the PDF text layer are built; the scan flow does not call them yet. Standalone OCR of existing PDFs (§16, commands `ocr` and `ocrdir`) is specified and approved (ticket 25); `ocr FILE...` is built, with `--redo` (tickets 30 and 31); `ocrdir` is not.**
 
 ---
 
@@ -314,7 +314,7 @@ Decided 2026-12-11: OCR of existing PDFs comes back, reversing §3 and §15.1 in
 The OCR itself is §15.4–§15.7: same models, same merge, same text layer, same 6-thread pool, one `Reader` for the whole run. What differs is where the page comes from and how the file is written.
 
 ### 16.1 Decisions
-1. **Skipped PDFs** (ticket 29), each logged with its reason, never with text from the document: not a PDF, damaged or unreadable; encrypted; digitally signed (an update would void the signature); already done by ScanExpress (`/ScanExpressOCR`); already done by `inbox-ocr` (`/InboxOCR`; treated as done so the first `ocrdir` run does not redo an archive); has real text on any page (text drawn in a mode other than 3: born-digital; a mixed file is skipped whole, not page by page); modified in the last 30 s (still syncing); dotfiles. `--redo` overrides only the two "already done" reasons.
+1. **Skipped PDFs** (ticket 29), each logged with its reason, never with text from the document: not a PDF, damaged or unreadable; encrypted; digitally signed (an update would void the signature); already done by ScanExpress (`/ScanExpressOCR`); already done by `inbox-ocr` (`/InboxOCR`; treated as done so the first `ocrdir` run does not redo an archive); has real text on any page (text drawn in a mode other than 3: born-digital; a mixed file is skipped whole, not page by page); has an invisible text layer and no marker (another tool's OCR, or a scan ScanExpress itself wrote with its layer: a second layer would double the text, and stripping content streams is out); modified in the last 30 s (still syncing); dotfiles. `--redo` overrides only the two "already done" reasons.
 2. **No backup copy.** The original bytes stay as the prefix of the file (the layer is an incremental update, §16.2) and `--redo` truncates back to them. (`inbox-ocr` kept a copy for 30 days.)
 3. **`ocr.enabled: false` stops only the scan flow.** The two commands run whenever typed.
 4. **`ocrdir` is one run, not a watcher.** A systemd user timer calls it, replacing `inbox-ocr.path` and `.timer`. A `flock` allows one run at a time; a second says so and exits 0.
@@ -322,7 +322,8 @@ The OCR itself is §15.4–§15.7: same models, same merge, same text layer, sam
 6. **Pages are read as rendered.** No §6 enhancement and no §7 rotation; a sideways page gets poor text (§15.4).
 
 ### 16.2 Writing
-- The layer is appended as an **incremental update** after the last `%%EOF`; the original bytes are never changed. `/Info` gets `/ScanExpressOCR` (version, time) and `/ScanExpressOCRBase` (the original length). `--redo` truncates to the base (after checking the bytes before it against a hash kept in the marker) and runs again; for an `inbox-ocr` file it uses `/InboxOCRBase`.
+- The layer is appended as an **incremental update** after the last `%%EOF`; the original bytes are never changed. `/Info` gets `/ScanExpressOCR` (version, time) and `/ScanExpressOCRBase` (the original length). `/ScanExpressOCRHash` is the SHA-256 of those first bytes.
+- `--redo` truncates to the original and runs again; the old file is only replaced by the usual commit. The base is `/ScanExpressOCRBase`, and the bytes before it must match the hash (a layer written before the marker kept one is refused). For an `inbox-ocr` file it is `/InboxOCRBase`, or without it the end of the revision the last trailer's `/Prev` points at. Either way the cut is refused (skipped, with the reason) if the newest `/Prev` is not the original's last `startxref` (something was appended after the layer), or if what is left still has a marker or another page count. The text gates of §16.1 then apply to what is left, so an invisible layer that `inbox-ocr` had replaced makes the file skipped.
 - Page boxes map to the page's own coordinates: crop box, `/Rotate`, `/UserUnit`. The page's rotation is kept. The new content is wrapped in `q … Q`.
 - **Commit** as `inbox-ocr` did: write a hidden temp file beside the target, verify it (same page count, sizes and rotations, marker present, original bytes are the prefix), fsync, check the original's mtime and size did not change meanwhile (else leave it: "changed while reading"), rename over it, fsync the folder, keep the mode. On error or panic the original is untouched and the temp file removed (§15.6 in spirit).
 - A page with no text found is not an error. A file whose pages all have none gets the marker only, so it is not read again.

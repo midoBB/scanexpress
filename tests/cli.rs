@@ -97,8 +97,9 @@ fn ocr_asks_for_files_and_known_languages() {
 }
 
 #[test]
-fn ocr_help_names_its_language_option() {
+fn ocr_help_names_its_options() {
     let output = scanexpress(&["ocr", "--help"]);
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("--lang"));
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("--lang") && help.contains("--redo"), "{help}");
 }

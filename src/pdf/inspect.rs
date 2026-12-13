@@ -13,13 +13,12 @@ use std::{
 
 use mupdf::pdf::PdfObject;
 
-use super::update::{self, BASE, MARKER, Unfit, deref, info_entry};
+use super::update::{
+    self, BASE, INBOX, INBOX_BASE, MARKER, Unfit, Unstrippable, deref, info_entry,
+};
 
 /// A file modified more recently than this may still be syncing.
 const SETTLE: Duration = Duration::from_secs(30);
-/// "/Info" keys that "inbox-ocr" wrote.
-const INBOX: &str = "InboxOCR";
-const INBOX_BASE: &str = "InboxOCRBase";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -42,14 +41,19 @@ pub enum Reason {
     DoneByScanExpress,
     DoneByInboxOcr,
     RealText,
+    InvisibleText,
+    RedoMismatch,
+    RedoChangedSince,
+    RedoNoOriginal,
 }
 
-impl Reason {
-    /// Whether "--redo" overrides it: only the two "already done" reasons.
-    // For --redo (ticket 31).
-    #[allow(dead_code)]
-    pub fn redo_overrides(self) -> bool {
-        matches!(self, Self::DoneByScanExpress | Self::DoneByInboxOcr)
+impl From<Unstrippable> for Reason {
+    fn from(why: Unstrippable) -> Self {
+        match why {
+            Unstrippable::Mismatch => Self::RedoMismatch,
+            Unstrippable::ChangedSince => Self::RedoChangedSince,
+            Unstrippable::NoOriginal => Self::RedoNoOriginal,
+        }
     }
 }
 
@@ -66,12 +70,17 @@ impl fmt::Display for Reason {
             Self::DoneByScanExpress => "already done by ScanExpress",
             Self::DoneByInboxOcr => "already done by inbox-ocr",
             Self::RealText => "already has text (not an image-only scan)",
+            Self::InvisibleText => "already has an invisible text layer from elsewhere",
+            Self::RedoMismatch => "cannot redo: the original bytes do not match the layer's record",
+            Self::RedoChangedSince => "cannot redo: changed after its text layer was added",
+            Self::RedoNoOriginal => "cannot redo: the original cannot be recovered",
         })
     }
 }
 
 /// Decides about the file at "path". "now" is the clock the 30 s rule uses;
-/// "redo" ignores the two "already done" markers (the other gates still apply).
+/// "redo" ignores the two "already done" markers: the layer must then come
+/// off ([`update::strip`]), and the text gates apply to the original under it.
 pub fn inspect(path: &Path, now: SystemTime, redo: bool) -> Verdict {
     match decide(path, now, redo) {
         Ok(()) => Verdict::Go,
@@ -121,10 +130,22 @@ fn decide(path: &Path, now: SystemTime, redo: bool) -> Result<(), Reason> {
     if is_signed(&parsed.doc).map_err(|_| Reason::Damaged)? {
         return Err(Reason::Signed);
     }
-    for page in parsed.page_dicts() {
-        if page_has_real_text(page).map_err(|_| Reason::Damaged)? {
-            return Err(Reason::RealText);
+    let original = if redo {
+        let kept = update::strip(&bytes)?;
+        update::read(kept).map_err(|_| Reason::Damaged)?
+    } else {
+        parsed
+    };
+    let mut invisible = false;
+    for page in original.page_dicts() {
+        match page_text(page).map_err(|_| Reason::Damaged)? {
+            Text::Real => return Err(Reason::RealText),
+            Text::Invisible => invisible = true,
+            Text::None => {}
         }
+    }
+    if invisible {
+        return Err(Reason::InvisibleText);
     }
     Ok(())
 }
@@ -240,9 +261,16 @@ fn field_is_signature(
     Ok(false)
 }
 
-/// Text drawn on the page, or in a form it draws, in a render mode other than
-/// 3 (invisible). The mode starts at 0 on every page.
-fn page_has_real_text(page: &PdfObject) -> anyhow::Result<bool> {
+enum Text {
+    None,
+    /// Only in render mode 3: an OCR layer.
+    Invisible,
+    Real,
+}
+
+/// The text drawn on the page, or in a form it draws. The render mode starts
+/// at 0 on every page.
+fn page_text(page: &PdfObject) -> anyhow::Result<Text> {
     // Streams are read through their reference: MuPDF loads a stream by
     // object number, not from the resolved dictionary.
     let contents = page.get_dict("Contents")?;
@@ -270,8 +298,15 @@ fn page_has_real_text(page: &PdfObject) -> anyhow::Result<bool> {
         .flatten();
     let mut scan = Scan {
         done: HashSet::new(),
+        invisible: false,
     };
-    scan.run(&data, resources.as_ref(), 0, 0)
+    Ok(if scan.run(&data, resources.as_ref(), 0, 0)? {
+        Text::Real
+    } else if scan.invisible {
+        Text::Invisible
+    } else {
+        Text::None
+    })
 }
 
 const MAX_DEPTH: usize = 16;
@@ -281,6 +316,8 @@ struct Scan {
     /// scanning it again would give the same answer, and a form that draws
     /// itself, or many times, then costs nothing.
     done: HashSet<(i32, i32)>,
+    /// Text was shown in mode 3.
+    invisible: bool,
 }
 
 impl Scan {
@@ -309,6 +346,7 @@ impl Scan {
                         b"Q" => mode = saved.pop().unwrap_or(mode),
                         b"Tr" => mode = number as i32,
                         b"Tj" | b"TJ" | b"'" | b"\"" if text && mode != 3 => return Ok(true),
+                        b"Tj" | b"TJ" | b"'" | b"\"" => self.invisible |= text,
                         b"Do" => {
                             if self.form_has_real_text(resources, &name, mode, depth)? {
                                 return Ok(true);
@@ -685,7 +723,7 @@ mod tests {
             .unwrap();
         let at: Timestamp = "2026-12-11T12:00:00Z".parse().unwrap();
         let ours = update.finish("0.1.0", at).unwrap();
-        let inbox = scan(&["InboxOCR", "InboxOCRBase"]);
+        let inbox = include_bytes!("../standalone/testdata/inbox-ocr.pdf").to_vec();
 
         assert_eq!(verdict("a.pdf", &ours), skip(Reason::DoneByScanExpress));
         assert_eq!(verdict("a.pdf", &inbox), skip(Reason::DoneByInboxOcr));
@@ -693,10 +731,6 @@ mod tests {
             let (_dir, path, now) = on_disk("a.pdf", bytes);
             assert_eq!(inspect(&path, now, true), Verdict::Go);
         }
-        assert!(Reason::DoneByScanExpress.redo_overrides());
-        assert!(Reason::DoneByInboxOcr.redo_overrides());
-        assert!(!Reason::Encrypted.redo_overrides());
-        assert!(!Reason::RealText.redo_overrides());
     }
 
     #[derive(Clone, Copy)]
@@ -864,7 +898,7 @@ mod tests {
         ] {
             let expected = if content.starts_with("3 Tr (x") {
                 // Drawn in mode 3.
-                Verdict::Go
+                skip(Reason::InvisibleText)
             } else {
                 skip(Reason::RealText)
             };
@@ -872,15 +906,25 @@ mod tests {
         }
     }
 
+    /// An OCR layer this project did not write, on a file with no marker.
     #[test]
-    fn invisible_text_alone_is_not_real_text() {
+    fn invisible_text_alone_is_a_layer_from_elsewhere() {
         for content in [
             "BT 3 Tr /F1 12 Tf (SECRETWORD) Tj ET",
-            "BT /F1 12 Tf () Tj ET",
             "3 Tr % 0 Tr (SECRET) Tj\nBT (a) Tj ET",
             "3 Tr BT (a(b)c) Tj ET",
             "3 Tr BT <30205472> Tj ET",
             "3 Tr BT [(a) 5 (b)] TJ ET",
+        ] {
+            let got = verdict("a.pdf", &page(content));
+            assert_eq!(got, skip(Reason::InvisibleText), "{content}");
+        }
+    }
+
+    #[test]
+    fn what_shows_no_text_goes() {
+        for content in [
+            "BT /F1 12 Tf () Tj ET",
             // Inside an inline image, bytes are not operators.
             "q BI /W 15 /H 1 /BPC 8 /CS /G ID (SECRETWORD) Tj\nEI Q 3 Tr",
             "q 10 0 0 10 0 0 cm BI /W 2 /H 1 /BPC 8 /CS /G ID \x00\x01 EI Q",
@@ -894,7 +938,7 @@ mod tests {
         let two = |a: &str, b: &str| doc(&[&[a, b]], None, Acro::None);
         assert_eq!(
             verdict("a.pdf", &two("3 Tr BT /F1 12 Tf", "(SECRETWORD) Tj ET")),
-            Verdict::Go
+            skip(Reason::InvisibleText)
         );
         assert_eq!(
             verdict("a.pdf", &two("q 0 Tr BT /F1 12 Tf", "(SECRETWORD) Tj ET Q")),
@@ -907,7 +951,7 @@ mod tests {
         let form = "BT /F1 12 Tf (SECRETWORD) Tj ET";
         let with = |content: &str| verdict("a.pdf", &doc(&[&[content]], Some(form), Acro::None));
         assert_eq!(with("/Fm Do"), skip(Reason::RealText));
-        assert_eq!(with("3 Tr /Fm Do"), Verdict::Go);
+        assert_eq!(with("3 Tr /Fm Do"), skip(Reason::InvisibleText));
         assert_eq!(with("q 3 Tr Q /Fm Do"), skip(Reason::RealText));
         // A form that draws itself ends.
         let looping = "3 Tr /Fm Do";
@@ -926,7 +970,7 @@ mod tests {
                 "a.pdf",
                 &doc(&[&[invisible], &[invisible]], None, Acro::None)
             ),
-            Verdict::Go
+            skip(Reason::InvisibleText)
         );
         let mixed = verdict("a.pdf", &doc(&[&[invisible], &[real]], None, Acro::None));
         assert_eq!(mixed, skip(Reason::RealText));

@@ -17,12 +17,18 @@ use flate2::{Compression, write::ZlibEncoder};
 use jiff::Timestamp;
 use mupdf::pdf::{PdfDocument, PdfObject};
 use pdf_writer::{Chunk, Filter, Ref};
+use sha2::{Digest, Sha256};
 use std::io::Write;
 
 /// "/Info" key: version and time of the layer.
 pub(super) const MARKER: &str = "ScanExpressOCR";
 /// "/Info" key: the length of the original file, where "strip" cuts.
 pub(super) const BASE: &str = "ScanExpressOCRBase";
+/// "/Info" key: SHA-256 of those bytes, in hex.
+pub(super) const HASH: &str = "ScanExpressOCRHash";
+/// "/Info" keys that "inbox-ocr" wrote: its marker, and the original's length.
+pub(super) const INBOX: &str = "InboxOCR";
+pub(super) const INBOX_BASE: &str = "InboxOCRBase";
 
 /// A page's own geometry, as the page tree gives it (inherited values
 /// resolved). Boxes are as written, not normalised.
@@ -200,20 +206,103 @@ impl Update {
     }
 }
 
-/// Truncates "bytes" back to the original: its "/ScanExpressOCRBase" length.
-/// For --redo (ticket 31, which also checks what is kept).
-pub fn strip(bytes: &[u8]) -> Result<Vec<u8>> {
-    let doc = PdfDocument::from_bytes(bytes).context("unreadable PDF")?;
-    let base = marker_base(&doc)?.context("no ScanExpress marker")?;
-    ensure!(
-        base > 0 && base < bytes.len(),
-        "the marker's base {base} is outside the file"
-    );
-    ensure!(
-        bytes[..base].trim_ascii_end().ends_with(b"%%EOF"),
-        "the marker's base {base} does not follow a %%EOF"
-    );
-    Ok(bytes[..base].to_vec())
+/// Why a marked file cannot be taken back to its original.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unstrippable {
+    /// The bytes before our base are not the ones the marker's hash is of,
+    /// or the marker has no base or hash.
+    Mismatch,
+    /// Something was appended after the layer: cutting would lose it.
+    ChangedSince,
+    /// No cut gives back an unmarked file with the same pages.
+    NoOriginal,
+}
+
+/// The original that "bytes" was made from by adding a text layer, ours or
+/// "inbox-ocr"'s: a prefix of it. A file with neither marker is its own
+/// original. For --redo (§16.2).
+pub fn strip(bytes: &[u8]) -> Result<&[u8], Unstrippable> {
+    use Unstrippable::*;
+    let file = read(bytes).map_err(|_| NoOriginal)?;
+    let entry = |key| info_entry(&file.doc, key).map_err(|_| NoOriginal);
+    let (base, hash) = (entry(BASE)?, entry(HASH)?);
+    let ours = entry(MARKER)?.is_some() || base.is_some() || hash.is_some();
+    // The cross-reference section the layer's own points back at: the last one
+    // of the original. ("%%EOF" itself cannot be counted: a CMap ends in one.)
+    let prev = file
+        .doc
+        .trailer()
+        .and_then(|trailer| trailer.get_dict("Prev"))
+        .ok()
+        .flatten()
+        .and_then(|prev| prev.as_int().ok())
+        .and_then(|prev| usize::try_from(prev).ok());
+    let base = if ours {
+        let base = base.and_then(|b| b.as_int().ok()).ok_or(Mismatch)?;
+        let base = usize::try_from(base).map_err(|_| Mismatch)?;
+        let hash = hash.and_then(|h| h.as_string().ok()).ok_or(Mismatch)?;
+        let kept = bytes.get(..base).ok_or(Mismatch)?;
+        if sha256(kept) != hash {
+            return Err(Mismatch);
+        }
+        base
+    } else {
+        let base = entry(INBOX_BASE)?;
+        if base.is_none() && entry(INBOX)?.is_none() {
+            return Ok(bytes);
+        }
+        match base {
+            // "inbox-ocr" wrote it as a string.
+            Some(base) => base
+                .as_string()
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .or_else(|| base.as_int().ok().and_then(|n| usize::try_from(n).ok())),
+            None => prev.and_then(|prev| revision_end(bytes, prev)),
+        }
+        .ok_or(NoOriginal)?
+    };
+    let kept = bytes.get(..base).ok_or(NoOriginal)?;
+    // One update after it, ending the file: a later one would point back at
+    // the layer's cross-reference section instead.
+    if !bytes.trim_ascii_end().ends_with(EOF) || prev.is_none() || last_startxref(kept).ok() != prev
+    {
+        return Err(ChangedSince);
+    }
+    let original = read(kept).map_err(|_| NoOriginal)?;
+    for key in [MARKER, BASE, HASH, INBOX, INBOX_BASE] {
+        if info_entry(&original.doc, key)
+            .map_err(|_| NoOriginal)?
+            .is_some()
+        {
+            return Err(NoOriginal);
+        }
+    }
+    if original.pages.len() != file.pages.len() {
+        return Err(NoOriginal);
+    }
+    Ok(kept)
+}
+
+const EOF: &[u8] = b"%%EOF";
+
+/// Where the revision whose cross-reference section is at "xref" ends, its
+/// line break included: the fallback for a marker without "/InboxOCRBase".
+fn revision_end(bytes: &[u8], xref: usize) -> Option<usize> {
+    let rest = bytes.get(xref..)?;
+    let at = rest.windows(EOF.len()).position(|window| window == EOF)?;
+    let mut end = xref + at + EOF.len();
+    while bytes.get(end).is_some_and(|b| matches!(b, b'\r' | b'\n')) {
+        end += 1;
+    }
+    Some(end)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Why a file cannot be read as a PDF to extend (ticket 29 turns these into
@@ -424,7 +513,8 @@ impl Update {
         let value = format!("scanexpress {version} {at}");
         out.extend_from_slice(format!(" /{MARKER} ").as_bytes());
         put_string(value.as_bytes(), &mut out);
-        out.extend_from_slice(format!(" /{BASE} {base} >>\nendobj\n").as_bytes());
+        let hash = sha256(&self.original);
+        out.extend_from_slice(format!(" /{BASE} {base} /{HASH} ({hash}) >>\nendobj\n").as_bytes());
         Ok(out)
     }
 }
@@ -863,7 +953,7 @@ mod tests {
         let output = update.finish("0.1.0", at).unwrap();
 
         assert!(output.starts_with(input), "the input is not a prefix");
-        assert_eq!(strip(&output).unwrap(), input, "strip is not exact");
+        assert_eq!(strip(&output), Ok(input), "strip is not exact");
 
         let dir = tempfile::tempdir().unwrap();
         let (before, after) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
@@ -1064,7 +1154,7 @@ mod tests {
         assert!(Update::open(b"not a pdf").is_err());
         let input = base(Contents::One, false);
         assert!(Update::open(&input[..input.len() / 2]).is_err());
-        assert!(strip(&input).is_err(), "no marker, nothing to strip");
+        assert_eq!(strip(&input), Ok(&input[..]), "no marker, nothing to strip");
     }
 
     #[test]
