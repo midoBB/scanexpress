@@ -92,15 +92,42 @@ scanexpress ocrdir [DIR]         # every PDF in DIR (default: the save folder)
 
 Both add the invisible text layer in place and need no scanner. Each file gives
 one line (`done`, `skipped:` with the reason, or `failed:` with the error), then
-a total; the exit status is 1 if any file failed. Signed, encrypted and
-born-digital PDFs, files already done, and files modified in the last 30 seconds
-are skipped. `--lang fr,ar` sets the languages, and `--redo` replaces a layer
-that ScanExpress or inbox-ocr added.
+a total; the exit status is 1 if any file failed. `--lang fr,ar` sets the
+languages, and `--redo` replaces a layer that ScanExpress or inbox-ocr added.
 
 `ocrdir` reads the files named `*.pdf` in one folder. `-r` adds its subfolders,
 except hidden ones; symbolic links are skipped.
 `--dry-run` lists what it would do and writes nothing. Only one run happens at a
 time: a second one says so and exits.
+
+### Skipped files
+
+A skipped file is left as it is, and its line says why:
+
+| Reason | Meaning |
+|---|---|
+| `hidden file (name starts with a dot)` | |
+| `a symbolic link` | `ocrdir` only |
+| `modified in the last 30 seconds, may still be syncing` | run again later |
+| `cannot be read` | |
+| `not a PDF` | |
+| `damaged PDF` | |
+| `encrypted` | |
+| `digitally signed, an update would void the signature` | also a form with an empty signature field |
+| `already done by ScanExpress` | `--redo` reads it again |
+| `already done by inbox-ocr` | `--redo` reads it again |
+| `already has text (not an image-only scan)` | born-digital; one such page skips the whole file |
+| `already has an invisible text layer (not marked by ScanExpress or inbox-ocr)` | another tool's OCR, or a ScanExpress scan, which gets its layer as it is made |
+| `changed while reading` | something else wrote to the file meanwhile |
+
+`--redo` leaves a file alone when it cannot get the original back safely:
+
+| Reason | Meaning |
+|---|---|
+| `cannot redo: the original bytes do not match the layer's record` | |
+| `cannot redo: its layer predates the record of the original` | |
+| `cannot redo: changed after its text layer was added` | for example, saved again by a viewer |
+| `cannot redo: the original cannot be recovered` | |
 
 ### Running it from a timer
 

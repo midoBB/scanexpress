@@ -4,12 +4,16 @@ use std::{
 };
 
 use anyhow::bail;
+use flate2::{Compression, write::ZlibEncoder};
 use opencv::{
     core::{self, Mat, Scalar},
+    imgproc,
     prelude::*,
 };
+use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref};
 
 use super::*;
+use crate::rotate;
 
 const SCANNED: &str = "2026-12-11T12:00:00+01:00[+01:00]";
 
@@ -830,4 +834,197 @@ fn a_linked_pdf_is_skipped_and_a_linked_folder_is_not_entered() {
     assert!(!failed);
     assert_eq!(read, 0);
     assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+/// How a page of the acceptance test stores what it shows.
+struct Variant {
+    name: &'static str,
+    /// The page's /Rotate; the image is stored turned back by as much.
+    rotate: i32,
+    /// Whether the sheet is a part of a larger page, cut out by /CropBox.
+    cropped: bool,
+}
+
+const VARIANTS: [Variant; 6] = [
+    variant("plain", 0, false),
+    variant("rot90", 90, false),
+    variant("rot180", 180, false),
+    variant("rot270", 270, false),
+    variant("cropped", 0, true),
+    variant("rot90-cropped", 90, true),
+];
+
+const fn variant(name: &'static str, rotate: i32, cropped: bool) -> Variant {
+    Variant {
+        name,
+        rotate,
+        cropped,
+    }
+}
+
+/// A one-page image-only PDF that shows "page", scanned at 300 dpi, as
+/// "variant" stores it.
+fn image_only(page: &Mat, variant: &Variant) -> Vec<u8> {
+    let back = match variant.rotate {
+        0 => rotate::Rotation::None,
+        90 => rotate::Rotation::Cw270,
+        180 => rotate::Rotation::Half,
+        270 => rotate::Rotation::Cw90,
+        other => panic!("cannot turn by {other} degrees"),
+    };
+    let stored = rotate::apply(page, back).unwrap();
+    let mut rgb = Mat::default();
+    imgproc::cvt_color_def(&stored, &mut rgb, imgproc::COLOR_BGR2RGB).unwrap();
+    let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
+    zlib.write_all(rgb.data_bytes().unwrap()).unwrap();
+    let data = zlib.finish().unwrap();
+
+    let points = |pixels: i32| pixels as f32 * 72.0 / 300.0;
+    let (width, height) = (points(stored.cols()), points(stored.rows()));
+    // Unequal margins, so that a shift along the wrong side shows.
+    let [left, bottom, right, top] = if variant.cropped {
+        [36.0, 54.0, 18.0, 72.0]
+    } else {
+        [0.0; 4]
+    };
+
+    let [catalog, tree, leaf, image, content] = [1, 2, 3, 4, 5].map(Ref::new);
+    let mut pdf = Pdf::new();
+    pdf.catalog(catalog).pages(tree);
+    pdf.pages(tree).kids([leaf]).count(1);
+    let mut xobject = pdf.image_xobject(image, &data);
+    xobject.filter(Filter::FlateDecode);
+    xobject
+        .width(stored.cols())
+        .height(stored.rows())
+        .bits_per_component(8);
+    xobject.color_space().device_rgb();
+    xobject.finish();
+    let mut draw = Content::new();
+    draw.transform([width, 0.0, 0.0, height, left, bottom]);
+    draw.x_object(Name(b"Scan"));
+    pdf.stream(content, &draw.finish());
+    let mut sheet = pdf.page(leaf);
+    sheet
+        .parent(tree)
+        .media_box(Rect::new(
+            0.0,
+            0.0,
+            left + width + right,
+            bottom + height + top,
+        ))
+        .rotate(variant.rotate)
+        .contents(content);
+    if variant.cropped {
+        sheet.crop_box(Rect::new(left, bottom, left + width, bottom + height));
+    }
+    sheet.resources().x_objects().pair(Name(b"Scan"), image);
+    sheet.finish();
+    pdf.finish()
+}
+
+/// TRUTH.md §15.8 for the command (ticket 33): the fixtures as image-only
+/// PDFs, also turned by /Rotate and cut out by /CropBox, give `pdftotext` at
+/// least as many strings of `text.txt` as the inbox-ocr script's output of the
+/// same pages (`script.txt`). Run with `--nocapture` for the strings the
+/// script finds and this does not, which the user approves.
+#[test]
+fn an_image_only_pdf_yields_as_many_strings_as_the_script() {
+    use crate::{
+        fixtures,
+        ocr::acceptance::{found, pdftotext, strings, upright},
+    };
+
+    let _cores = fixtures::cores();
+    let folders = fixtures::holding(&["v2_ref.png", "text.txt", "script.txt"]);
+    if folders.is_empty() {
+        eprintln!("skipped: no fixtures");
+        return;
+    }
+    if std::process::Command::new("pdftotext")
+        .arg("-v")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipped: pdftotext is not installed");
+        return;
+    }
+
+    let scratch = tempfile::tempdir().unwrap();
+    let mut pages = Vec::new();
+    let mut files = Vec::new();
+    for folder in &folders {
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let page = upright(folder);
+        for variant in &VARIANTS {
+            let path = scratch
+                .path()
+                .join(format!("{name}-{}-ocr.pdf", variant.name));
+            fs::write(&path, image_only(&page, variant)).unwrap();
+            age(&path);
+            files.push(path);
+        }
+        pages.push((name, folder));
+    }
+    let mut out = Vec::new();
+    assert!(!run(
+        &files,
+        vec![Model::French, Model::Arabic],
+        false,
+        &mut out
+    ));
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(out.matches(": done\n").count(), files.len(), "{out}");
+    if let Some(keep) = std::env::var_os("SCANEXPRESS_ACCEPTANCE_OUT") {
+        for file in &files {
+            fs::copy(file, Path::new(&keep).join(file.file_name().unwrap())).unwrap();
+        }
+    }
+
+    // per variant: strings found by the command, and by the script
+    let mut totals = [(0, 0); VARIANTS.len()];
+    for ((name, folder), files) in pages.iter().zip(files.chunks(VARIANTS.len())) {
+        let wanted = strings(&fs::read_to_string(folder.join("text.txt")).unwrap());
+        let script = fs::read_to_string(folder.join("script.txt")).unwrap();
+        let by_script = found(&script, &wanted);
+        let mut plain = Vec::new();
+        for ((variant, file), total) in VARIANTS.iter().zip(files).zip(&mut totals) {
+            let text = pdftotext(file).unwrap();
+            let by_us = found(&text, &wanted);
+            let lost: Vec<_> = by_script.iter().filter(|s| !by_us.contains(s)).collect();
+            eprintln!(
+                "{name} {}: {} of {} found, the script {} ({} lost)",
+                variant.name,
+                by_us.len(),
+                wanted.len(),
+                by_script.len(),
+                lost.len()
+            );
+            total.0 += by_us.len();
+            total.1 += by_script.len();
+            if variant.name == "plain" {
+                for (_, string) in &lost {
+                    eprintln!("  lost: {string}");
+                }
+                plain = by_us;
+                continue;
+            }
+            for (_, string) in plain.iter().filter(|s| !by_us.contains(s)) {
+                eprintln!("  not found, unlike in plain: {string}");
+            }
+            for (_, string) in by_us.iter().filter(|s| !plain.contains(s)) {
+                eprintln!("  found, unlike in plain: {string}");
+            }
+        }
+    }
+    for (variant, (ours, script)) in VARIANTS.iter().zip(totals) {
+        eprintln!("{}: {ours} found, the script {script}", variant.name);
+    }
+    for (variant, (ours, script)) in VARIANTS.iter().zip(totals) {
+        assert!(
+            ours >= script,
+            "{}: fewer strings than the script's",
+            variant.name
+        );
+    }
 }
