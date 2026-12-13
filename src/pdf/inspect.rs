@@ -321,7 +321,8 @@ struct Scan {
 }
 
 impl Scan {
-    /// "true" at the first text shown in a mode other than 3.
+    /// "true" at the first text shown in a mode other than 3; text shown in
+    /// mode 3 before that sets "invisible".
     fn run(
         &mut self,
         data: &[u8],
@@ -348,7 +349,7 @@ impl Scan {
                         b"Tj" | b"TJ" | b"'" | b"\"" if text && mode != 3 => return Ok(true),
                         b"Tj" | b"TJ" | b"'" | b"\"" => self.invisible |= text,
                         b"Do" => {
-                            if self.form_has_real_text(resources, &name, mode, depth)? {
+                            if self.scan_form(resources, &name, mode, depth)? {
                                 return Ok(true);
                             }
                         }
@@ -363,7 +364,7 @@ impl Scan {
         Ok(false)
     }
 
-    fn form_has_real_text(
+    fn scan_form(
         &mut self,
         resources: Option<&PdfObject>,
         name: &[u8],

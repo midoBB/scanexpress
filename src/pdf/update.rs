@@ -29,6 +29,8 @@ pub(super) const HASH: &str = "ScanExpressOCRHash";
 /// "/Info" keys that "inbox-ocr" wrote: its marker, and the original's length.
 pub(super) const INBOX: &str = "InboxOCR";
 pub(super) const INBOX_BASE: &str = "InboxOCRBase";
+/// Every key that says a file has a layer.
+const LAYER_KEYS: [&str; 5] = [MARKER, BASE, HASH, INBOX, INBOX_BASE];
 
 /// A page's own geometry, as the page tree gives it (inherited values
 /// resolved). Boxes are as written, not normalised.
@@ -238,8 +240,7 @@ pub fn strip(bytes: &[u8]) -> Result<&[u8], Unstrippable> {
         .and_then(|prev| prev.as_int().ok())
         .and_then(|prev| usize::try_from(prev).ok());
     let base = if ours {
-        let base = base.and_then(|b| b.as_int().ok()).ok_or(Mismatch)?;
-        let base = usize::try_from(base).map_err(|_| Mismatch)?;
+        let base = marker_base(&file.doc).ok().flatten().ok_or(Mismatch)?;
         let hash = hash.and_then(|h| h.as_string().ok()).ok_or(Mismatch)?;
         let kept = bytes.get(..base).ok_or(Mismatch)?;
         if sha256(kept) != hash {
@@ -270,7 +271,7 @@ pub fn strip(bytes: &[u8]) -> Result<&[u8], Unstrippable> {
         return Err(ChangedSince);
     }
     let original = read(kept).map_err(|_| NoOriginal)?;
-    for key in [MARKER, BASE, HASH, INBOX, INBOX_BASE] {
+    for key in LAYER_KEYS {
         if info_entry(&original.doc, key)
             .map_err(|_| NoOriginal)?
             .is_some()
