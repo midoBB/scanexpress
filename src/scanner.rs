@@ -33,6 +33,15 @@ type Run<'a> = dyn FnMut(&mut Command) -> io::Result<Output> + 'a;
 /// 24-bit colour as the `brother5` driver names it.
 const COLOUR_MODE: &str = "24bit Color[Fast]";
 
+/// Colour as the `pixma` driver (Canon flatbeds) names it.
+const PIXMA_COLOUR_MODE: &str = "Color";
+
+/// Whether `device` is a Canon `pixma` flatbed: no feeder, no duplex, and
+/// none of the Brother's deskew and page-size options.
+pub fn is_flatbed(device: &str) -> bool {
+    driver(device) == "pixma"
+}
+
 /// Scans one sheet into `folder` and returns its page files in side order:
 /// `page_NNN.png`, or `page_NNN_A.png` and `page_NNN_B.png`.
 ///
@@ -113,6 +122,14 @@ fn acquire(
     sides: Sides,
 ) -> Result<Vec<PathBuf>> {
     let name = format!("page_{sheet:03}");
+    let flatbed = is_flatbed(device);
+    // A flatbed has one side to scan; the back is not scanned.
+    let sides = if flatbed && sides == Sides::Duplex {
+        tracing::warn!("{device} is a flatbed; scanning the front only");
+        Sides::Simplex
+    } else {
+        sides
+    };
     // A batch is written to a folder of its own, emptied first, so that only
     // the files of this attempt can be taken for its pages.
     let (work, output) = match sides {
@@ -130,7 +147,21 @@ fn acquire(
     fs::create_dir_all(&work).with_context(|| format!("cannot create {}", work.display()))?;
 
     let mut command = Command::new("scanimage");
-    command.args(scan_args(device, dpi, COLOUR_MODE, output.as_deref()));
+    let mode = if flatbed {
+        PIXMA_COLOUR_MODE
+    } else {
+        COLOUR_MODE
+    };
+    let mut args = scan_args(device, dpi, mode, output.as_deref());
+    if flatbed {
+        // Only the flatbed's own source is kept (it is the default), and the
+        // Brother's options do not exist.
+        args.retain(|a| {
+            let a = a.to_string_lossy();
+            !a.starts_with("--source=") && !a.starts_with("--Auto")
+        });
+    }
+    command.args(args);
     if sides == Sides::Duplex {
         command.current_dir(&work);
     }
@@ -551,6 +582,40 @@ which came with this software (README, FAQ, manpages).
 
         assert_eq!(pages, [folder.join("page_007.png")]);
         assert!(pages[0].is_file());
+    }
+
+    #[test]
+    fn a_canon_flatbed_gets_only_the_options_it_has() {
+        let (dir, mut config, config_path) = configured();
+        config.set_scanner("pixma:04A91746_A8F475", "CANON Canon PIXMA MP280");
+        let folder = dir.path().join("scan");
+        let mut run = |command: &mut Command| {
+            let args: Vec<String> = command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(args.contains(&"--mode=Color".to_owned()));
+            assert!(
+                args.iter()
+                    .all(|a| !a.starts_with("--source=") && !a.starts_with("--Auto"))
+            );
+            assert!(!args.contains(&"-b".to_owned()));
+            fs::write(output_file(command).unwrap(), "front").unwrap();
+            exited(0, "", "")
+        };
+
+        // A duplex request falls back to the front side.
+        let pages = scan_sheet_with(
+            &mut run,
+            &mut config,
+            &config_path,
+            &folder,
+            1,
+            Sides::Duplex,
+        )
+        .unwrap();
+
+        assert_eq!(pages, [folder.join("page_001.png")]);
     }
 
     #[test]

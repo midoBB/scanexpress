@@ -23,8 +23,9 @@ const TICK: Duration = Duration::from_millis(100);
 
 /// Runs the flow of TRUTH.md §4 until the user leaves it, and then says on the
 /// restored terminal where the document went. `select` asks for the scanner and
-/// save folder even if they are saved.
-pub fn run(config: Config, config_path: PathBuf, select: bool) -> Result<()> {
+/// save folder even if they are saved. `no_ocr` leaves the pages unread for this
+/// run, whatever the config says.
+pub fn run(config: Config, config_path: PathBuf, select: bool, no_ocr: bool) -> Result<()> {
     let home = config::base_dirs()?.home_dir().to_owned();
     let (app, effects) = App::new(&config, select, &home);
     // The screen shows these too; printed, they stay in the scrollback.
@@ -38,6 +39,7 @@ pub fn run(config: Config, config_path: PathBuf, select: bool) -> Result<()> {
         events,
         placing: Arc::default(),
         document: None,
+        no_ocr,
     };
 
     let mut terminal = open_terminal()?;
@@ -146,6 +148,8 @@ struct Worker {
     events: Sender<Event>,
     placing: Arc<Mutex<()>>,
     document: Option<OpenDocument>,
+    /// Pages are not read, whatever the config says.
+    no_ocr: bool,
 }
 
 impl Worker {
@@ -209,10 +213,11 @@ impl Worker {
             page_folder: page_folder.clone(),
             save_folder: save_folder.to_owned(),
             dpi: config.resolution(),
+            flatbed: config.scanner_device().is_some_and(scanner::is_flatbed),
             scanned,
         };
         let events = self.events.clone();
-        let (ocr, languages) = (config.ocr_enabled(), config.ocr_languages());
+        let (ocr, languages) = (config.ocr_enabled() && !self.no_ocr, config.ocr_languages());
         let jobs = pipeline::spawn(
             document,
             move || {

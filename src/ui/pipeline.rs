@@ -17,7 +17,7 @@ use opencv::{core::Mat, imgcodecs, prelude::*};
 
 use super::Event;
 use crate::ocr::Line;
-use crate::{enhance, output, pdf, rotate};
+use crate::{crop, enhance, output, pdf, rotate};
 
 /// Reads the text of an enhanced page scanned at the given resolution
 /// (TRUTH.md §15). Made on the processing thread, which is the only one to
@@ -29,6 +29,9 @@ pub struct Document {
     pub page_folder: PathBuf,
     pub save_folder: PathBuf,
     pub dpi: u32,
+    /// Whether the pages come from a flatbed, which leaves them crooked on a
+    /// background: they are straightened and cropped first.
+    pub flatbed: bool,
     /// When the scan started.
     pub scanned: ZonedDateTime,
 }
@@ -83,7 +86,7 @@ fn work(
     for job in queue {
         match job {
             Job::Page(file) => {
-                let page = process(&file, document.dpi, pages.len(), report)
+                let page = process(&file, document.dpi, document.flatbed, pages.len(), report)
                     .with_context(|| format!("cannot process {}", file.display()))
                     .with_context(kept)?;
                 if let Some(read) = &mut reader {
@@ -155,12 +158,19 @@ fn read_page(
     Ok(lines)
 }
 
-fn process(file: &Path, dpi: u32, index: usize, report: &impl Fn(Event)) -> Result<Mat> {
+fn process(
+    file: &Path,
+    dpi: u32,
+    flatbed: bool,
+    index: usize,
+    report: &impl Fn(Event),
+) -> Result<Mat> {
     let name = file.to_str().context("the path is not UTF-8")?;
     let raw = imgcodecs::imread(name, imgcodecs::IMREAD_COLOR)?;
     ensure!(!raw.empty(), "not a readable image");
 
     tracing::info!(page = %file.display(), "processing");
+    let raw = if flatbed { crop::fit(&raw)? } else { raw };
     let (rotation, confidence) = rotate::detect(&raw)?;
     let upright = rotate::apply(&raw, rotation)?;
     report(Event::Rotated {
@@ -204,6 +214,7 @@ mod tests {
             page_folder: pages.clone(),
             save_folder: save.clone(),
             dpi: 300,
+            flatbed: false,
             scanned: "2026-03-07T09:05:02+01:00[+01:00]".parse().unwrap(),
         };
         let (report, events) = mpsc::channel();

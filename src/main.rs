@@ -1,4 +1,5 @@
 mod config;
+mod crop;
 mod enhance;
 #[cfg(test)]
 mod fixtures;
@@ -25,6 +26,10 @@ struct Cli {
     /// Choose the scanner and save folder again
     #[arg(short, long)]
     select: bool,
+
+    /// Scan without reading the pages for a text layer, whatever the config says
+    #[arg(long)]
+    no_ocr: bool,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -80,13 +85,15 @@ enum Command {
 fn main() -> Result<ExitCode> {
     // Exits here for --help, --version and bad arguments.
     let cli = Cli::parse();
-    if cli.command.is_some() && cli.select {
-        Cli::command()
-            .error(
-                ErrorKind::ArgumentConflict,
-                "--select belongs to the scan flow, not to a command",
-            )
-            .exit();
+    for (given, flag) in [(cli.select, "--select"), (cli.no_ocr, "--no-ocr")] {
+        if cli.command.is_some() && given {
+            Cli::command()
+                .error(
+                    ErrorKind::ArgumentConflict,
+                    format!("{flag} belongs to the scan flow, not to a command"),
+                )
+                .exit();
+        }
     }
     // A log that cannot be opened must not stop a scan.
     if let Err(e) = log::default_path().and_then(|path| log::init(&path)) {
@@ -118,7 +125,7 @@ fn run(cli: &Cli) -> Result<()> {
     let config_path = Config::default_path()?;
     let config = Config::load(&config_path)?;
     log::startup(&config_path, &config);
-    ui::run(config, config_path, cli.select)
+    ui::run(config, config_path, cli.select, cli.no_ocr)
 }
 
 /// `ocr [--redo] FILE...`: needs no scanner, and runs whether or not the config turns
